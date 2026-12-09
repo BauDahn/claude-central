@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""permisos-popup <nombre> <log> [pid]
+
+Vigila el log de terminal de un subagente (el que graba `script` en _sub) y, cuando la
+IA queda bloqueada pidiendo permiso, muestra una notificación con botones en el
+workspace actual:
+  Aceptar          -> manda "1" a la ventana del agente (sin robarle el foco)
+  Siempre (conv.)  -> manda "2" (sí, y siempre en esta conversación)
+  Traer            -> mueve la ventana del agente al workspace actual y la enfoca
+Si respondés en la terminal, la notificación se cierra sola.
+
+La señal sale de la secuencia OSC 7501 que emiten agy y Claude Code:
+  ESC ]7501;state=blocked:kind=permission:app=...:msg=<base64> BEL
+Termina cuando muere [pid] (el proceso del agente) o la ventana agente-<nombre>.
+"""
+import base64, json, os, re, subprocess, sys, threading, time
+
+nombre, log = sys.argv[1], sys.argv[2]
+pid = int(sys.argv[3]) if len(sys.argv) > 3 else None
+clase = f"agente-{nombre}"
+OSC = re.compile(rb"\x1b\]7501;([^\x07\x1b]*)(?:\x07|\x1b\\)")
+
+estado = {"actual": None, "notif": None}
+lock = threading.Lock()
+
+
+def vivo():
+    if pid:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+    try:
+        cl = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True).stdout or "[]")
+        return any(c.get("class") == clase for c in cl)
+    except Exception:
+        return True
+
+
+def decodificar(s):
+    m = re.search(r"msg=([A-Za-z0-9+/=_-]*)", s)
+    if not m:
+        return ""
+    b = m.group(1)
+    b += "=" * (-len(b) % 4)
+    try:
+        return base64.b64decode(b).decode(errors="replace")
+    except Exception:
+        return ""
+
+
+def lua(expr):
+    subprocess.run(["hyprctl", "dispatch", expr], capture_output=True)
+
+
+def tecla(k):
+    lua(f'hl.dsp.send_shortcut({{ mods = "", key = "{k}", window = "class:^{clase}$" }})')
+
+
+def traer():
+    ws = json.loads(subprocess.run(["hyprctl", "activeworkspace", "-j"], capture_output=True, text=True).stdout)["id"]
+    lua(f'hl.dsp.window.move({{ workspace = {ws}, window = "class:^{clase}$" }})')
+    lua(f'hl.dsp.focus({{ window = "class:^{clase}$" }})')
+
+
+def cerrar_notif():
+    n = estado["notif"]
+    estado["notif"] = None
+    if not n:
+        return
+    proc, nid = n
+    if nid:
+        subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                        "--object-path", "/org/freedesktop/Notifications",
+                        "--method", "org.freedesktop.Notifications.CloseNotification", str(nid)],
+                       capture_output=True)
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+
+
+def avisar(clave, msg):
+    texto = msg if len(msg) <= 300 else msg[:300] + "…"
+    proc = subprocess.Popen(
+        ["notify-send", "-a", f"agente {nombre}", "-u", "critical", "-p", "-w",
+         "-i", "dialog-question",
+         "-A", "1=Aceptar", "-A", "2=Siempre (conversación)", "-A", "traer=Traer ventana",
+         f"{nombre} pide permiso", texto],
+        stdout=subprocess.PIPE, text=True)
+    nid = None
+    try:
+        nid = int(proc.stdout.readline().strip())
+    except Exception:
+        pass
+    estado["notif"] = (proc, nid)
+
+    def esperar():
+        accion = (proc.stdout.read() or "").strip()
+        with lock:
+            if estado["actual"] != clave:  # ya se respondió en la terminal
+                return
+            if estado["notif"] and estado["notif"][0] is proc:
+                estado["notif"] = None
+        if accion in ("1", "2"):
+            tecla(accion)
+            time.sleep(0.8)
+            with lock:
+                sigue = estado["actual"] == clave
+            if sigue:  # el número solo seleccionó: confirmar
+                tecla("Return")
+        elif accion == "traer":
+            traer()
+
+    threading.Thread(target=esperar, daemon=True).start()
+
+
+def procesar(s):
+    with lock:
+        if "state=blocked" in s and "kind=permission" in s:
+            if s == estado["actual"]:
+                return
+            cerrar_notif()
+            estado["actual"] = s
+            avisar(s, decodificar(s) or "Necesita tu aprobación")
+        elif s.startswith("state="):
+            if estado["actual"] is not None:
+                estado["actual"] = None
+                cerrar_notif()
+
+
+def main():
+    while not os.path.exists(log):
+        time.sleep(0.5)
+    buf = b""
+    ultimo_chequeo = time.time()
+    with open(log, "rb") as f:
+        # estado actual (por si ya está esperando un permiso cuando arranco)
+        f.seek(max(0, os.stat(log).st_size - 262144))
+        previos = list(OSC.finditer(f.read()))
+        if previos:
+            procesar(previos[-1].group(1).decode(errors="replace"))
+        while True:
+            chunk = f.read(65536)
+            if chunk:
+                buf += chunk
+                ultimo = 0
+                for m in OSC.finditer(buf):
+                    procesar(m.group(1).decode(errors="replace"))
+                    ultimo = m.end()
+                # conservar una cola por si una secuencia quedó cortada
+                buf = buf[ultimo:] if ultimo else buf
+                buf = buf[-4096:]
+            else:
+                if os.stat(log).st_size < f.tell():  # `script` truncó el log al arrancar
+                    f.seek(0)
+                    buf = b""
+                time.sleep(0.3)
+            if time.time() - ultimo_chequeo > 5:
+                ultimo_chequeo = time.time()
+                if not vivo():
+                    with lock:
+                        cerrar_notif()
+                    return
+
+
+if __name__ == "__main__":
+    main()

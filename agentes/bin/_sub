@@ -12,6 +12,8 @@ case "$motor" in
   codex)  cmd=(codex ${modelo:+-m "$modelo"} "$prompt") ;;
   *) echo "motor desconocido: $motor"; read -r; exit 1 ;;
 esac
+# Popups de permiso: notificación con botones (Aceptar / Siempre / Traer) en el workspace actual cuando la IA pide permiso.
+"$AGENTES_HOME/bin/permisos-popup" "$SUB_NOMBRE" "$log" "$$" >/dev/null 2>&1 &
 if command -v script >/dev/null; then script -q -f -c "$(printf '%q ' "${cmd[@]}")" "$log"; else "${cmd[@]}"; fi
 rc=$?
 reportar "terminó (código $rc)"

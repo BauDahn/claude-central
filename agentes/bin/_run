@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Corre DENTRO del kitty: arranca claude con nombre, modelo y prompt de rol.
-# Opciones del 4º campo de agentes.conf: model=<alias>, worktree=1
+# Opciones del 4º campo de agentes.conf: model=<alias>, worktree=0 (por defecto hay worktree en repos git)
 # RESTAURAR=1 -> intenta retomar la sesión con ese nombre antes de arrancar una nueva.
 export PATH="$HOME/.local/bin:$PATH"
 source "$(dirname "$0")/_lib.sh"
@@ -30,7 +30,8 @@ fi
 args=(-n "$nombre")
 modelo="$(agente_opcion "$nombre" model)"; [ -n "$modelo" ] && args+=(--model "$modelo")
 # Aislamiento: cada agente con worktree trabaja en su propia rama/copia del repo (sin pisar a los demás)
-if [ "$(agente_opcion "$nombre" worktree)" = 1 ] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+# Por defecto TODO agente en un repo git nace con worktree; para desactivarlo: worktree=0 en agentes.conf.
+if [ "$(agente_opcion "$nombre" worktree)" != 0 ] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   args+=(--worktree "$nombre")
 fi
 
