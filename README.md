@@ -235,9 +235,11 @@ equipo init --maquina beto --rol miembro    --repo org/proyecto --dir ~/proyecto
 equipo ver                       # (orquestador) estado de cada máquina, issues y PRs abiertos
 equipo asignar beto "título" --cuerpo "qué, criterio de hecho"   # un issue = una rama = un PR
 equipo mias                      # issues asignados a esta máquina
-equipo avisar ana "PR #12 listo" # mensajes entre máquinas
+equipo avisar ana "PR #12 listo" --repo org/proyecto   # mensajes entre máquinas, en el repo del que se habla
 equipo mensajes                  # mensajes nuevos para esta máquina
 ```
+
+Lo de cada repo se habla en los issues de ese mismo repo, nunca en los de otro: `avisar` y `asignar` usan `--repo` o el repo git de la carpeta actual, y `mensajes` y `mias` revisan `REPO` y los repos de `REPOS` (en `~/agentes/equipo.conf`, separados por comas). En cada repo se usa su propio issue "Estado del equipo".
 
 Cada máquina publica su estado (rama, cambios sin subir, agentes abiertos, últimas tareas) en un issue fijo del repo cada 10 minutos con el timer de `guardar-estado`.
 
