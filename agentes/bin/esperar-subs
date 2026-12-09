@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# esperar-subs [--cualquiera] nombre... — espera a que los subagentes terminen (todos, o el primero con --cualquiera).
+# Un sub termina cuando reporta "FIN:" o "CUPO:" en el log, o cuando su ventana se cierra DESPUÉS de haberse abierto
+# (si nunca llega a abrirse en 90 s, también cuenta como terminado). Imprime la última línea FIN/CUPO de cada uno.
+source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+BUS="$ESTADO/subs/bus.log"
+modo=todos; [ "$1" = --cualquiera ] && { modo=cualquiera; shift; }
+[ $# -gt 0 ] || { echo "uso: esperar-subs [--cualquiera] nombre..." >&2; exit 2; }
+declare -A visto terminado; inicio=$(date +%s)
+# Solo cuentan las líneas posteriores al último «[nombre] inicia» (los nombres se reutilizan entre sesiones).
+desde() { local n; n="$(grep -n "\[$1\] inicia" "$BUS" | tail -1 | cut -d: -f1)"; echo "${n:-1}"; }
+fin_de() { tail -n +"$(desde "$1")" "$BUS" | grep -E "\[$1\] (FIN|CUPO):"; }
+abierto() { hyprctl clients -j 2>/dev/null | jq -e --arg c "agente-$1" 'any(.[]; .class == $c)' >/dev/null; }
+while true; do
+  n_fin=0
+  for s in "$@"; do
+    if [ -z "${terminado[$s]}" ]; then
+      if fin_de "$s" >/dev/null; then terminado[$s]=1
+      elif abierto "$s"; then visto[$s]=1
+      elif [ -n "${visto[$s]}" ] || [ $(( $(date +%s) - inicio )) -gt 90 ]; then terminado[$s]=1
+      fi
+    fi
+    [ -n "${terminado[$s]}" ] && n_fin=$((n_fin + 1))
+  done
+  if { [ "$modo" = cualquiera ] && [ "$n_fin" -gt 0 ]; } || [ "$n_fin" -eq $# ]; then break; fi
+  sleep 10
+done
+for s in "$@"; do
+  [ -n "${terminado[$s]}" ] || continue
+  l="$(fin_de "$s" | tail -1)"
+  echo "${l:-$s: ventana cerrada sin reportar FIN}"
+done

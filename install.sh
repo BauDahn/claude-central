@@ -50,7 +50,7 @@ else
   chmod +x "$HOME/agentes/bin/"*
 fi
 mkdir -p "$HOME/agentes/estado" "$HOME/agentes/tareas" "$HOME/agentes/locks"
-for t in tareas bloqueo tokens compactar contexto-check equipo bitacora sub sublog reportar; do ln -sf "$HOME/agentes/bin/$t" "$BIN/$t"; done
+for t in tareas bloqueo tokens compactar contexto-check equipo bitacora sub sublog reportar cupos esperar-subs; do ln -sf "$HOME/agentes/bin/$t" "$BIN/$t"; done
 mkdir -p "$HOME/.config/systemd/user"
 cp "$HERE"/config/systemd/guardar-estado.* "$HOME/.config/systemd/user/"
 if command -v systemctl >/dev/null; then
