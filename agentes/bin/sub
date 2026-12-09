@@ -4,6 +4,7 @@
 #   sub --modelos            lista los modelos de agy
 #   sub --lista [nombre]     subagentes lanzados (abiertos/cerrados)
 #   Si <dir> es un repo git, el subagente nace en su propio worktree (~/worktrees/<repo>/<nombre>, rama agente/<nombre>); --sin-worktree lo desactiva.
+#   Para desactivarlo siempre: SUB_SIN_WORKTREE=1 en ~/agentes/sub.conf.
 #   La tarea puede ser @archivo.txt. Opciones: --nombre X  --ws N  --esfuerzo low|medium|high|xhigh|max (razonamiento de codex)  --forzar (lanzar aunque `cupos` diga que el motor está agotado)  --aprobado --motivo "..." (OBLIGATORIO --aprobado: el usuario elige o aprueba el motor/modelo; `sub --opciones` lista lo disponible)
 #   Config opcional en ~/agentes/sub.conf (ver sub.conf.example): comandos de prueba y prefijo de probar-web que se citan en el prompt.
 # Queda registrado en estado/subs.json; log de la terminal en estado/subs/<nombre>.log
@@ -30,7 +31,7 @@ case "$1" in
     done
     exit 0 ;;
 esac
-nombre=""; ws=""; pos=(); aprobado=0; motivo=""; sinwt=0; forzar=0; esfuerzo=""
+nombre=""; ws=""; pos=(); aprobado=0; motivo=""; sinwt="${SUB_SIN_WORKTREE:-0}"; forzar=0; esfuerzo=""
 while [ $# -gt 0 ]; do case "$1" in --nombre) nombre="$2"; shift 2;; --ws) ws="$2"; shift 2;; --aprobado) aprobado=1; shift;; --sin-worktree) sinwt=1; shift;; --motivo) motivo="$2"; shift 2;; --forzar) forzar=1; shift;; --esfuerzo) esfuerzo="$2"; shift 2;; *) pos+=("$1"); shift;; esac; done
 motor="${pos[0]}"
 case "$motor" in agy|claude|codex) ;; *) echo "uso: sub <agy|claude|codex> [modelo] <dir> \"tarea\" | --modelos | --lista"; exit 2;; esac

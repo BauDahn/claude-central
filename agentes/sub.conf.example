@@ -15,3 +15,7 @@ PROBAR_WEB_PREFIJO="web"
 # probar-web: carpetas (separadas por :) dentro de las cuales se permite ejecutarlo.
 # Los worktrees de los subagentes nacen en ~/worktrees (ver crear_worktree en bin/_lib.sh).
 PROBAR_WEB_BASES="$HOME/worktrees"
+
+# 1 = los subs trabajan directamente en la carpeta que se les pasa, sin worktree propio
+# (igual que pasar --sin-worktree siempre). Por defecto 0: cada sub nace en ~/worktrees/<repo>/<nombre>.
+SUB_SIN_WORKTREE=0
