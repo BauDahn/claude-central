@@ -19,6 +19,8 @@ agy_info() {
 }
 
 c="$(codex_info)"; a="$(agy_info)"
+# Sesión recién abierta sin rate_limits todavía: jq no imprime nada y el `|| echo {}` no salta.
+[ -n "$c" ] || c='{}'; [ -n "$a" ] || a='{}'
 # con créditos de pago (p. ej. los 2500 de un evento) el límite de la ventana no corta: se gastan créditos
 estado_codex() { jq -r '(.creditos // 0) as $cr | if $cr > 0 then (if $cr < 100 then 1 else 0 end) elif .agotado then 2 elif (.usado // 0) >= 90 then 2 elif (.usado // 0) >= 75 then 1 else 0 end' <<<"$c"; }
 estado_agy() { jq -r 'if .errores_cuota_1h > 0 then 1 elif .errores_cuota_24h > 0 then 1 else 0 end' <<<"$a"; }  # el cupo de agy es POR MODELO (Claude-en-agy y Gemini van aparte): solo avisa
