@@ -1,165 +1,195 @@
-# Arquitectura: agentes en paralelo, comunicación y ahorro de tokens
+# Arquitectura: voz, agentes en paralelo, comunicación y estado
 
-Esta es la idea de fondo: **una sola persona habla con un único Claude (`central`), y ese Claude reparte el trabajo entre varias sesiones de Claude Code que corren en paralelo**, cada una en su propia ventana y con su propio rol. Nada de esto es un framework: son sesiones normales de Claude Code, unos scripts de shell y archivos Markdown.
+La idea de fondo es simple: **una sola persona habla con un único Claude (`central`), y ese coordinador reparte trabajo entre sesiones fijas, subagentes visibles de cualquier IA y un ejecutor headless**, cada uno con su rol, sus permisos y su aislamiento en disco. No es un framework pesado: son sesiones de CLI, un paquete Python liviano (`src/central/`), scripts de shell (`~/agentes/`) y archivos Markdown/JSONL en disco.
 
+## Flujo extremo a extremo
+
+```mermaid
+flowchart LR
+    U["Usuario (voz / micrófono)"] -->|"audio"| L["voice/listen.py (Silero VAD + faster-whisper)"]
+    L -->|"destino por voz (central, alfa, beta...)"| N["voice/names.py + dictate.py (wtype / hyprd)"]
+    N -->|"texto en kitty"| C["central (CLAUDE_CENTRAL=1)"]
+    C -->|"hook Stop / UserPromptSubmit (<voz>...</voz>)"| V["voice/voice.py (Kokoro TTS + barge-in + ducking)"]
+    V -->|"audio"| U
+
+    C -->|"ListAgents / SendMessage"| S["Agentes fijos (~/agentes/lanzar -> kitty + _run)"]
+    C -->|"sub <agy|claude|codex> --aprobado"| SUB["Subagentes visibles (kitty + _sub)"]
+    C -->|"central correr --modelo ... --aprobado"| EJ["Ejecutor headless (src/central/ejecutor.py)"]
+
+    S -->|"PEDIR-CONTEXTO / CONTEXTO-LISTO"| OPT["optimizador (~/agentes/contexto/)"]
+    S -->|"transcripciones"| TR["~/.claude/projects/*/*.jsonl"]
+
+    SUB -->|"reportar"| BUS["~/agentes/estado/subs/bus.log"]
+    SUB -->|"script -q -f"| RAW["~/agentes/estado/subs/<nombre>.log"]
+    SUB -->|"registro y decisiones"| EV["~/.central/eventos.jsonl"]
+    EJ -->|"msg, uso, decisiones"| EV
+    TR -->|"central importar central"| EV
+
+    BUS -->|"lectura en vivo"| SL["sublog / esperar-subs / central supervisar / autocierre"]
+    RAW -->|"sublog --crudo / permisos-popup / supervisar"| SL
+    EV -->|"bitacora, uso, optimizador"| VIS["CLI central + Visor PyQt6 (central ver)"]
+    SL -->|"estado y alertas"| C
+    VIS -->|"resumen y grafo"| U
 ```
-                         tú (voz)
-                            │
-                  ┌─────────▼─────────┐
-                  │  central          │  habla contigo (TTS + dictado)
-                  │  (~/central)      │  ve y coordina todas las sesiones
-                  └───┬───────────┬───┘
-        ListAgents /  │           │  \ SendMessage
-        SendMessage   │           │   \
-          ┌───────────▼──┐   ┌────▼──────────┐
-          │ orquestador  │   │  optimizador  │   (residente, en segundo plano)
-          │ reparte tareas│  │  cachea contexto│
-          └──┬────┬────┬─┘   └───▲───────────┘
-   ASIGNA    │    │    │         │ PEDIR-CONTEXTO / CONTEXTO-LISTO
-      ┌──────▼┐ ┌─▼────┐ ┌▼─────┐│
-      │frontend│ │backend│ │...  ├┘   cada agente lee primero contexto/INDEX.md
-      └────────┘ └──────┘ └──────┘
-                     │
-        ~/agentes/contexto/  (docs/, mapas/, prompts/, INDEX.md)  ← memoria compartida en disco
+
+## Piezas del sistema
+
+```mermaid
+flowchart TD
+    subgraph VOZ["Voz y escritorio (voice/ + bin/)"]
+        LISTEN["listen.py + dictate.py + send_enter.py"]
+        NAMES["names.py (destino por voz)"]
+        TTS["voice.py (Kokoro TTS + hooks Claude)"]
+        ESCUCHA["bin/escucha"]
+        HYPRD["bin/hyprd (Hyprland clásico y Lua)"]
+        ABRIR["bin/central-abrir"]
+    end
+
+    subgraph CENTRAL["Paquete central (src/central/)"]
+        CLI["cli.py (subcomandos central)"]
+        LANZAR["lanzar.py (central principal)"]
+        EJEC["ejecutor.py + tablero.py + contexto.py"]
+        PERM["permisos.py + permisos.toml + modelos.toml"]
+        REG["eventos.py + buzon.py + uso.py + decisiones.py + nombres.py"]
+        SUP["supervisor.py (central supervisar)"]
+        IMP["importar.py"]
+        GUI["gui/visor.py (PyQt6: grafo, logs, uso)"]
+    end
+
+    subgraph AGENTES["Agentes y herramientas (~/agentes/)"]
+        GEST["lanzar / listar / cerrar / restaurar / guardar-estado"]
+        SUBS["bin/sub + bin/_sub + bin/sublog + bin/reportar"]
+        SUBH["bin/cupos + bin/esperar-subs + bin/autocierre + bin/permisos-popup + bin/ventanas-a-su-ws + bin/permitir-git-c + bin/probar-web + bin/apuntes"]
+        COORD["bin/tareas + bin/bloqueo + bin/contexto-check"]
+        METR["bin/tokens + bin/compactar + bin/bitacora"]
+        EQUIPO["bin/equipo (coordinación vía GitHub)"]
+        ROLES["roles/*.md + agentes.conf + sub.conf"]
+    end
+
+    subgraph BACKENDS["Motores de IA (src/central/backends.py)"]
+        B_CLAUDE["claude (Claude Code)"]
+        B_CODEX["codex (@openai/codex + ~/.codex/*.config.toml)"]
+        B_AGY["agy (Antigravity CLI / Gemini)"]
+        B_OAI["openai (API compatible) + eco (pruebas)"]
+    end
+
+    subgraph ESTADO["Estado y caché en disco"]
+        E_CENTRAL["~/.central/ (eventos.jsonl, permisos-estado.json, nombres_sesion.json)"]
+        E_AGENTES["~/agentes/estado/ (abiertos.json, ESTADO.md, avisos.log, subs.json, subs/)"]
+        E_TAB["~/agentes/tareas/*.json + ~/agentes/locks/*.json"]
+        E_CTX["~/agentes/contexto/ (INDEX.md, docs/, mapas/, prompts/, conversaciones/)"]
+        E_GH["GitHub Issues / PRs (equipo)"]
+    end
+
+    ESCUCHA --> LISTEN
+    LISTEN --> NAMES
+    LISTEN --> HYPRD
+    TTS --> NAMES
+    CLI --> ABRIR
+    CLI --> LANZAR
+    CLI --> EJEC
+    CLI --> SUP
+    CLI --> GUI
+    CLI --> IMP
+    EJEC --> PERM
+    EJEC --> REG
+    EJEC --> BACKENDS
+    GEST --> HYPRD
+    GEST --> ROLES
+    SUBS --> HYPRD
+    SUBS --> REG
+    SUBS --> E_AGENTES
+    SUBS --> SUBH
+    GEST --> E_AGENTES
+    COORD --> E_TAB
+    COORD --> E_CTX
+    REG --> E_CENTRAL
+    SUP --> E_AGENTES
+    GUI --> E_CENTRAL
+    EQUIPO --> E_GH
+    EQUIPO --> E_AGENTES
 ```
 
-## 1. Cómo corren en paralelo
+## 1. Flujo de un subagente (`sub → _sub → kitty → reportar → sublog → autocierre`)
 
-- **Un agente = una ventana de kitty = una sesión de Claude Code.** `~/agentes/lanzar <nombre> [workspace]` abre `kitty --class agente-<nombre>` en el workspace que le indiques (sin robar el foco) y dentro ejecuta `bin/_run`, que hace `claude -n <nombre> "<prompt de rol + _comun.md>"`.
-- **La definición vive en `agentes.conf`:** una línea `nombre|directorio|rol.md`. El directorio es donde arranca la sesión; el rol es el prompt inicial.
-- **No duplica:** `lanzar` mira con `hyprctl clients` si ya hay una ventana con esa clase y, si existe, no abre otra. `listar` muestra estado y workspace; `cerrar` cierra la ventana.
-- **El nombre es la identidad.** La clase de ventana `agente-<nombre>` sirve para encontrar al agente, para que el dictado por voz sepa a qué terminal enviar el texto ("beta, hacé X") y para que `central` use ese nombre en `SendMessage`.
-- Los agentes no comparten memoria de conversación: cada uno tiene su propio contexto. Lo que comparten es **disco** (el repo en el que trabajan y la carpeta `contexto/`) y **mensajes**.
+```mermaid
+sequenceDiagram
+    participant C as Coordinador (central)
+    participant S as agentes/bin/sub
+    participant K as kitty (agente-<nombre>) + _sub
+    participant P as permisos-popup
+    participant B as bus.log / sublog
+    participant A as autocierre
 
-## 2. Cómo se comunican
-
-Hay dos canales:
-
-1. **Mensajes entre sesiones** con las herramientas de Claude Code `ListAgents` (ver quién existe) y `SendMessage` (`to=<nombre>`). Es la vía de control.
-2. **Archivos en disco** (`~/agentes/contexto/`). Es la vía de datos: se pasan **rutas, no contenido**.
-
-Regla de oro: **al usuario solo se llega a través de `central`**. Los subagentes no hablan por voz; si necesitan una decisión, le escriben a `central`, que se la plantea al usuario. Así el usuario tiene una sola conversación en vez de una por agente.
-
-### Protocolo de mensajes
-La primera línea de cada mensaje lleva un prefijo fijo, para que sea fácil de leer y de procesar:
-
-| Mensaje | De → a | Significado |
-|---|---|---|
-| `ASIGNA: <agente> <tarea> \| contexto: <rutas>` | orquestador → agente | Te encargo esta tarea; el contexto relevante está en estas rutas. |
-| `NECESITA: <agente> <qué>` | agente → orquestador | Me falta contexto o que otro agente haga algo. |
-| `LISTO: <resumen> \| archivos: <rutas>` | agente → orquestador | Terminé; esto cambió. |
-| `PEDIR-CONTEXTO: <qué> \| fuente: <ruta/url> \| para: <agente>` | agente → optimizador | Procesá esta fuente grande por mí. |
-| `CONTEXTO-LISTO: <ruta> (~N tokens) — <resumen>` | optimizador → agente | Ya está listo y compacto en esta ruta. |
-
-Los mensajes son cortos a propósito: cada token que viaja entre agentes se paga.
-
-## 3. El orquestador
-
-Rol: **descomponer una tarea grande en subtareas y decidir quién hace cada una.** No implementa (salvo cosas triviales).
-
-- Recibe la tarea de `central`, la divide y reparte con `ASIGNA`, indicando qué rutas de `contexto/` necesita cada uno.
-- Antes de asignar, le avisa al optimizador qué contexto va a hacer falta para que lo **precargue**.
-- Atiende los `NECESITA` de los demás y contesta con la ruta o el `ASIGNA` que lo resuelve.
-- Recibe los `LISTO`, **verifica que el conjunto funcione** y le resume el resultado a `central` en pocas líneas.
-- **Evita conflictos:** dos agentes no deben editar los mismos archivos a la vez; si hay riesgo, serializa.
-- Usa `ListAgents` para ver quién está abierto. Si falta un agente, **le pide a `central` que lo lance** (nunca lanza sesiones por su cuenta).
-
-Los demás agentes son especialistas de solo lo suyo: `frontend`, `backend`, `seguridad` (auditoría defensiva), `ideas` (propone, no escribe código) y `revisor` (code review de solo lectura).
-
-## 4. El optimizador (segundo plano)
-
-Rol: **que el resto de agentes procese menos tokens y entienda mejor el material.** Corre todo el tiempo, "residente"; nadie le habla por voz, solo atiende `PEDIR-CONTEXTO`.
-
-Bucle:
-1. Lee la fuente y la convierte al formato compacto adecuado:
-   - documento (PDF, Office, HTML) → `contexto/docs/<tema>.md` en Markdown;
-   - repositorio → `contexto/mapas/<proyecto>.md` (árbol, módulos, funciones y clases clave, dependencias, cómo correrlo, trampas);
-   - prompt largo → `contexto/prompts/<agente>.md` comprimido.
-2. Escribe **de forma atómica** (archivo temporal + `mv`) y cada archivo empieza con un comentario con su **fuente y fecha/hash**, para saber si quedó viejo.
-3. Actualiza `contexto/INDEX.md` (una línea por entrada: `ruta | fuente | fecha | ~tokens | resumen`), sin duplicar.
-4. Responde `CONTEXTO-LISTO: <ruta> (~N tokens) — <resumen>`.
-5. Si la fuente cambió desde la fecha de la entrada, **la refresca antes de responder**.
-6. Mide siempre tokens aproximados **antes y después**.
-
-Condición importante: **no instala herramientas sin aprobación del usuario** (la pide a `central`). Si no hay herramienta para algo, lo hace a mano y lo dice.
-
-## 5. Cómo se ahorran tokens
-
-Las reglas están en `agentes/roles/_comun.md` y las siguen todos los agentes:
-
-1. **Mirar primero `contexto/INDEX.md`.** Si hay una entrada vigente para lo que necesitas, lees solo ese archivo compacto.
-2. **No leer enteros PDFs, documentos largos ni repos.** Se le pide al optimizador (`PEDIR-CONTEXTO`) y se espera `CONTEXTO-LISTO`. Para archivos chicos o ediciones puntuales se lee directo.
-3. **Pasar rutas, no contenido**, y mensajes cortos.
-4. **Un solo escritor del caché:** solo el optimizador escribe en `contexto/`; los demás lo leen. Evita pisadas y duplicados.
-5. **Un mapa del repo en lugar del repo:** un `mapas/<proyecto>.md` de ~1.000 tokens evita que cada agente recorra cientos de archivos.
-
-### Proyectos de GitHub en los que se apoya (a evaluar)
-El rol del optimizador los **recomienda como referencia** y le indica verificar licencia y estado actual antes de proponer ninguno. No vienen instalados ni integrados por defecto: el optimizador los evalúa y, si cree que valen la pena, pide permiso para instalarlos.
-
-| Proyecto | Para qué |
-|---|---|
-| [microsoft/markitdown](https://github.com/microsoft/markitdown) | PDF/Office → Markdown. Rápido y simple. |
-| [docling](https://github.com/docling-project/docling) (IBM) | PDF/Office → Markdown con mejor manejo de tablas y layouts. |
-| [marker](https://github.com/datalab-to/marker) (datalab) | PDF → Markdown; mejor con matemática y con GPU. |
-| [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify) | Grafo de conocimiento de un repo con tree-sitter; consultable por agentes y como servidor MCP. |
-| [microsoft/LLMLingua](https://github.com/microsoft/LLMLingua) | Compresión de prompts largos (LLMLingua-2, LongLLMLingua), hasta ~20x. |
-
-Un caveat honesto: **no todo conversor ayuda**. En un experimento propio con un RAG, activar un parser más sofisticado (docling sin OCR) *empeoró* los resultados en algunos corpus, así que conviene **medir antes de adoptar** — por eso el optimizador mide antes/después.
-
-## 6. Coordinación sin pisarse: tablero, bloqueos y aislamiento
-
-**Tablero de tareas (`tareas`).** Estado compartido en `~/agentes/tareas/<proyecto>.json`, con bloqueo de archivo (`flock`), así que `tomar` es **atómico**: si 8 agentes intentan tomar la misma tarea a la vez, gana uno solo (hay un test). Estados: `pendiente → en_curso → hecha` (o `bloqueada`). Soporta dependencias (`--dep`) y asignación (`--para`). El orquestador crea las subtareas con `tareas add` y manda el ID en el `ASIGNA`; los agentes hacen `tomar` y `listo`. Como vive en disco, **sobrevive a reinicios**: si el orquestador se cae, otro puede leer el tablero y seguir. `tareas liberar` devuelve a pendiente la tarea de un agente que murió.
-
-**Bloqueos de archivo (`bloqueo`).** Un hook `PreToolUse` sobre `Edit|Write|MultiEdit|NotebookEdit` ejecuta `bloqueo hook`: si el archivo (o su carpeta) lo tiene otro agente, **bloquea la edición** (exit 2) con un mensaje; si no, lo toma por 30 min y renueva en cada edición. No hace nada si no hay `$AGENTE`, así que `central` y tus sesiones normales no se ven afectadas. Es una red de seguridad: el problema se evita de raíz con lo siguiente.
-
-**Aislamiento con `git worktree` (`worktree=1`).** En `agentes.conf`, `frontend|~/app|roles/frontend.md|model=sonnet,worktree=1` arranca esa sesión con `claude --worktree <nombre>`: cada agente edita **su propia copia y rama** del repo, sin posibilidad de pisar a otro. El orquestador integra los resultados (merge) cuando cada uno reporta `LISTO`.
-
-## 7. Estado que sobrevive a un apagado
-
-- `lanzar` anota cada agente abierto (y su workspace) en `~/agentes/estado/abiertos.json`; `cerrar` lo borra (cerrarlo a propósito significa "no restaurar"). Un apagado no pasa por `cerrar`, así que el registro queda.
-- `~/agentes/restaurar` reabre los que estaban abiertos, en su workspace, y **retoma su conversación** (`claude --resume <nombre>`) si existe una sesión con ese nombre; si no, arranca limpia con su rol. `restaurar --ver` solo lista. Ponelo en Hyprland: `exec-once = ~/agentes/restaurar`.
-- `~/agentes/guardar-estado` escribe `estado/ESTADO.md` (agentes abiertos, tareas pendientes, contexto cacheado viejo). Hay un timer de systemd (`config/systemd/`) que lo corre cada 10 min: `systemctl --user enable --now guardar-estado.timer`. **`central` lo lee al arrancar** (está en su `CLAUDE.md`).
-
-## 8. Medir el consumo: `tokens`
-
-Lee las transcripciones de `~/.claude/projects/*/*.jsonl` (solo lectura) y suma por **agente** (el nombre `-n` de la sesión), proyecto, modelo, día o sesión: tokens de entrada nuevos, **leídos de caché**, escritos a caché, salida, turnos y tamaño del contexto. Deduplica por id de mensaje porque el log repite el streaming.
-
+    C->>S: sub <motor> [modelo] <dir> "tarea" --aprobado --motivo "..."
+    S->>S: Verifica --aprobado y cupos --motor <motor>
+    S->>S: Asigna nombre griego (central nombre asignar) y crea worktree (salvo --sin-worktree)
+    S->>S: Arma prompt con preámbulo (COORDINACIÓN, PERMISOS, CONTEXTO, CUPO, COMANDOS) + sub.conf
+    S-->>A: Arranca autocierre y ventanas-a-su-ws en background (flock, instancia única)
+    S->>S: Si motor=agy, ejecuta permitir-git-c <dir>
+    S->>K: hyprctl dispatch hl.dsp.exec_cmd(kitty --class agente-<nombre> ... _sub)
+    K->>B: reportar "inicia (<motor> <modelo>) en <dir>"
+    K-->>P: Arranca permisos-popup <nombre> <log> <pid>
+    K->>K: Ejecuta agy / claude / codex dentro de script -q -f <log>
+    P-->>K: Ante OSC 7501 (permiso), muestra notify-send con botones y envía tecla al kitty
+    K->>B: reportar --nombre <nombre> "hito / avance"
+    K->>B: reportar --nombre <nombre> "FIN: resumen"
+    A->>B: Detecta [<nombre>] FIN: (solo si <nombre> está en subs.json)
+    A->>K: Espera 20 s y ejecuta ~/agentes/cerrar <nombre>
+    K->>B: reportar "terminó (código rc)" + central decisiones cerrar
 ```
-tokens --desde 2026-11-01 --por agente
-tokens --por dia
-tokens --sesion <id|nombre>     # contexto turno a turno
-```
-No convierte a dinero (los precios cambian). Sirve para ver qué agente gasta de más y dónde conviene un modelo más barato.
 
-## 9. Caché de contexto que no se queda viejo: `contexto-check`
+Detalles clave del ciclo de `sub`:
 
-Recorre `contexto/INDEX.md` y marca cada entrada `ok`, `VIEJA`, `FALTA` o `?` (URL, no verificable). Si el archivo cacheado trae `git HEAD:` y la fuente es un repo, compara con el HEAD actual; si no, compara la fecha de modificación de la fuente con la de la entrada. Con `--pedir` imprime los `PEDIR-CONTEXTO` listos para el optimizador, que lo corre al arrancar. `guardar-estado` lo incluye en `ESTADO.md`.
+- **Aprobación y cupo:** `sub` exige `--aprobado --motivo "..."` antes de lanzar. Luego corre `cupos --motor <motor>` y aborta si el cupo está agotado (código 2), salvo `--forzar`.
+- **Aislamiento automático:** si `<dir>` es un repositorio git y no se pasó `--sin-worktree`, `crear_worktree` (`agentes/bin/_lib.sh`) crea o reutiliza `~/worktrees/<repo>/<nombre>` en la rama `agente/<nombre>`.
+- **Preámbulo y `sub.conf`:** `sub` escribe `<SUBS>/<nombre>.prompt` uniendo la tarea con 5 bloques de reglas (`COORDINACIÓN`, `PERMISOS`, `CONTEXTO`, `CUPO`, `COMANDOS`) usando `SUB_CMDS_PRUEBA` y `PROBAR_WEB_PREFIJO` desde `~/agentes/sub.conf`.
+- **Ventanas y permisos:**
+  - `ventanas-a-su-ws` escucha `openwindow>>` en el socket de Hyprland y mueve al workspace de la ventana `kitty` (`agente-*` o `claude-central`) cualquier ventana hija que abra el agente (navegadores, apps de prueba).
+  - `permisos-popup` lee el log de `script` buscando secuencias OSC 7501 (`state=blocked:kind=permission`) de `agy` o `claude` y muestra una notificación `notify-send` con acciones **Aceptar** (`1`), **Siempre (conversación)** (`2`) o **Traer ventana**.
+  - `permitir-git-c` agrega permisos locales de `git -C <dir>` y scripts `npm --prefix <dir>` (definidos en `PERMITIR_NPM_SCRIPTS` de `sub.conf`) en `~/.gemini/antigravity-cli/settings.json` cuando el motor es `agy`, limpiando worktrees ya borrados.
+- **Seguimiento y cierre:** `sublog` lee `~/agentes/estado/subs/bus.log` (`--seguir`, `--todo`) o el log de terminal limpio (`--crudo <nombre>`). `esperar-subs` espera a que los subagentes indicados reporten `FIN:`/`CUPO:` o cierren su ventana. `central supervisar` cruza `subs.json`, `bus.log`, `subs/*.log` y `ps` para alertar sobre inactivos o salidas vacías. Cuando un subagente reporta `FIN:`, `autocierre` espera 20 s y cierra su ventana con `~/agentes/cerrar`.
 
-## 10. Modelo según el rol
+## 2. Agentes fijos (`lanzar` → `_run`) y ejecutor (`central correr`)
 
-El 4º campo de `agentes.conf` acepta `model=<opus|sonnet|haiku|nombre completo>`. Los roles críticos (orquestador, seguridad) en uno más fuerte; los livianos (ideas, optimizador, compactador) en uno barato. Los valores de `agentes.conf.example` son **sugerencias razonables, no medidas**: con `tokens --por agente` podés comprobar cuánto gasta cada rol y ajustar.
+### Agentes fijos (`~/agentes/lanzar` y `agentes/bin/_run`)
 
-## 11. Compactar conversaciones largas: `compactar`
+- `~/agentes/lanzar <nombre> [workspace]` lee `~/agentes/agentes.conf` (`nombre|directorio|rol.md|opciones`).
+- Si ya existe una ventana `kitty` con clase `agente-<nombre>` (vía `hyprctl clients -j`), no duplica. Si no, la abre sin robar foco usando `bin/hyprd` y la registra en `~/agentes/estado/abiertos.json`.
+- Dentro de `kitty`, `agentes/bin/_run` exporta `AGENTE=<nombre>` y `AGENTES_HOME`, y arranca según `motor`:
+  - `claude` (por defecto): añade `--model <model>`, y si el directorio es un repo git y no está `worktree=0` en `agentes.conf`, agrega `--worktree <nombre>` (el aislamiento por worktree es por defecto; `worktree=0` lo desactiva). Si `RESTAURAR=1` y existe sesión previa (`sesion-existe`), usa `--resume <nombre>`; si no, pasa el rol + `roles/_comun.md`.
+  - `codex`: abre `codex -p <perfil>` con `~/.codex/<perfil>.config.toml` y el rol + `roles/_codex.md`.
+  - `agy`: abre `agy --mode accept-edits` (con `--model` si está definido) y el rol + `roles/_comun.md`.
 
-Un subagente **no puede reescribir el contexto en vivo de otra sesión**, así que la salida es un documento para una sesión **nueva**.
+### Ejecutor headless (`central correr` y `central seguir`)
 
-- `compactar <id|nombre>` → `contexto/conversaciones/<sesion>.md` con las peticiones del usuario, las últimas respuestas, los archivos tocados y los comandos recientes, más un reporte de tamaño (contexto vivo vs. documento). Es **extractivo y gratis**; con `--resumir` añade decisiones, estado y pendientes usando un modelo barato (gasta tokens).
-- `compactar nueva <doc.md>` abre `claude` cargando solo ese documento.
-- **Aviso automático:** un hook `Stop` corre `compactar aviso`; cuando el contexto de una sesión supera `COMPACT_UMBRAL` (def. 150.000 tokens) escribe en `estado/avisos.log` y manda una notificación de escritorio, una sola vez por sesión.
+- Ejecuta un rol sin abrir ventana mediante `src/central/ejecutor.py` y `src/central/backends.py` (`codex`, `claude`, `agy`, `openai`, `eco`).
+- Exige `--modelo` y `--aprobado` cuando no corre en una TTY interactiva.
+- Inyecta el prompt del rol, `src/central/reglas.md`, el perfil de permisos (`src/central/permisos.toml` + concesiones en `~/.central/permisos-estado.json`) y el contexto cacheado (`src/central/contexto.py`).
+- Si se pasan `-p <proyecto> -t <id>`, toma la tarea en `~/agentes/tareas/<proyecto>.json` antes de correr y la cierra al finalizar; además suelta bloqueos del agente (`tablero.soltar_bloqueos`) y registra eventos de mensaje, uso y decisión en `~/.central/eventos.jsonl`.
+- `central seguir <hilo> "mensaje"` retoma un hilo de Codex usando `codex exec resume` y reutiliza la caché.
 
-**Frente a `/compact` de Claude Code:** `/compact` es in situ y conserva el hilo, pero el resumen lo decide el modelo y no queda como archivo. Este documento es más corto, auditable y versionable, y permite cambiar de modelo o de sesión. **Qué no está medido:** la calidad del resumen frente a `/compact` (hay que probarlo con una conversación real y comparar con `tokens --sesion`).
+## 3. Sistema de voz (`voice/` y `bin/escucha`)
 
-## 12. Cómo montar el tuyo
+- **Salida (TTS, `voice/voice.py`):** se dispara desde los hooks de Claude (`config/hooks.json` en `Stop` y `UserPromptSubmit`). Solo habla la sesión con `CLAUDE_CENTRAL=1`; el resto de sesiones queda mudo. Extrae el contenido de `<voz>…</voz>` en inglés y lo sintetiza localmente con Kokoro (`kokoro-v1.0.onnx` + `voices-v1.0.bin`). Incluye *ducking* (baja otros reproductores vía `pactl` mientras habla) y *barge-in* (vigila el micrófono con `parec` y corta el audio si hablás).
+- **Entrada continua (`voice/listen.py` + `bin/escucha`):** demonio en segundo plano controlado con `escucha [toggle|on|off|send|auto|names|status|log]`. Usa Silero VAD + `faster-whisper` (CUDA si está disponible, o CPU). Se pausa automáticamente mientras Claude habla y escribe el texto en la terminal destino mediante `wtype` y `hyprd`.
+- **Enrutamiento por nombre (`voice/names.py`):** asigna nombres hablables (`central`, `alfa`, `beta`, …) a las ventanas `kitty` con sesiones activas para dirigir el dictado por voz (*"pasa a beta"*, *"alfa, revisá…"*).
+- **Dictado puntual y Enter (`voice/dictate.py`, `voice/send_enter.py`):** `dictate.py` graba bajo demanda con `parecord` y escribe con `wtype`; `send_enter.py` envía Enter a la terminal activa (`escucha send`).
 
-1. Ajusta `~/agentes/agentes.conf` con los directorios de tus proyectos.
-2. Lanza `central` y pídele, por ejemplo: *"abre el orquestador y el optimizador sobre mi proyecto X"*.
-3. Dale una tarea grande al orquestador (vía `central`). Verás cómo reparte con `ASIGNA`, cómo el optimizador va llenando `contexto/` y cómo vuelve un único resumen a `central`.
-4. Para sumar un rol nuevo: crea `~/agentes/roles/<rol>.md`, añade una línea al `agentes.conf` y menciónalo en la lista de agentes de `_comun.md`.
-5. Prueba las herramientas sin Hyprland ni Claude: `tests/run.sh`.
+## 4. Comunicación, estado y timers
 
-### Límites conocidos
-- Cada agente es una sesión de Claude Code con su propio consumo: más agentes abiertos = más uso. Abre solo los que hagan falta.
-- El protocolo de mensajes es una **convención en prompt**, no algo que imponga el código; los modelos pueden desviarse, por eso las reglas son cortas y explícitas.
-- `bloqueo` es por convención de directorio: no detecta que dos agentes estén en rutas distintas pero con cambios incompatibles; para eso está `worktree=1` + la integración del orquestador.
-- `restaurar` retoma la conversación por **nombre de sesión**; si hubo varias sesiones con el mismo nombre (p. ej. varios `orquestador`), retoma una de ellas. La parte que abre ventanas se probó con `hyprctl` y `claude` simulados, no en una sesión Hyprland real.
-- Requiere Hyprland (`hyprctl`) para lanzar/encontrar ventanas; en otro entorno habría que adaptar `agentes/bin/_lib.sh` y `lanzar`.
+### Canales de comunicación
+
+1. **Sesiones de Claude Code:** `ListAgents` y `SendMessage` (`to=<nombre>`), con mensajes cortos con prefijo (`ASIGNA:`, `NECESITA:`, `LISTO:`, `PEDIR-CONTEXTO:`, `CONTEXTO-LISTO:`). Se importan al registro único con `central importar central` (o `bitacora`).
+2. **Bus compartido de subagentes (`sub`):** `~/agentes/estado/subs/bus.log` (append-only con `reportar`, leído con `sublog`, `esperar-subs`, `autocierre` y `central supervisar`).
+3. **Registro único de eventos (`~/.central/eventos.jsonl`):** JSONL append-only con `flock`. Guarda `msg`, `uso`, `permiso`, `propuesta`, `aprobacion`, `rechazo` y decisiones; alimenta `central bitacora`, `central uso`, `central optimizador` y el visor PyQt6 (`central ver`).
+4. **Caché y coordinación en disco (`~/agentes/`):**
+   - `contexto/` (`INDEX.md`, `docs/`, `mapas/`, `prompts/`, `conversaciones/`): vía de datos compartida (se pasan rutas, no contenido). `contexto-check` detecta entradas vencidas.
+   - `tareas/<proyecto>.json`: tablero atómico con `flock` (`tareas`).
+   - `locks/<hash>.json`: bloqueos de archivo/carpeta con TTL (`BLOQUEO_TTL_MIN`, def. 30 min) ejecutados automáticamente por el hook `PreToolUse` (`config/hooks-agentes.json` → `bloqueo hook`).
+
+### Persistencia y timers
+
+- **Recuperación tras apagado:** `lanzar` guarda cada agente abierto en `~/agentes/estado/abiertos.json` y `cerrar` lo elimina. `~/agentes/restaurar` (pensado para `exec-once = ~/agentes/restaurar` en Hyprland) reabre los que quedaron en `abiertos.json` y retoma la sesión con `claude --resume <nombre>` si existe.
+- **Timer `systemd` (`config/systemd/guardar-estado.{service,timer}`):** corre `~/agentes/guardar-estado` cada 10 minutos (y al minuto del arranque). Genera `~/agentes/estado/ESTADO.md` con agentes abiertos, resumen del tablero de tareas y entradas viejas de `contexto/` — `central` lo lee al iniciar (`central/CLAUDE.md`). Si existe `~/agentes/equipo.conf`, además ejecuta `equipo publicar` para actualizar el issue de estado en GitHub.
+- **Compactación y aviso de contexto:** el hook `Stop` (`config/hooks-agentes.json`) corre `compactar aviso`; cuando una sesión supera `COMPACT_UMBRAL` (def. 150.000 tokens), escribe en `~/agentes/estado/avisos.log` y lanza una notificación con `notify-send`.
