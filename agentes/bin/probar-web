@@ -72,7 +72,9 @@ try:
     c.settimeout(600); r = c.makefile("rb")
     def leer():
         n = b""
-        while (b := r.read(1)) != b":": n += b
+        while (b := r.read(1)) != b":":
+            if not b: raise EOFError("Firefox cerró la conexión de Marionette")
+            n += b
         return json.loads(r.read(int(n)))
     leer(); n = 0
     def cmd(nombre, **p):
