@@ -35,14 +35,14 @@ while [ $# -gt 0 ]; do case "$1" in --nombre) nombre="$2"; shift 2;; --ws) ws="$
 motor="${pos[0]}"
 case "$motor" in agy|claude|codex) ;; *) echo "uso: sub <agy|claude|codex> [modelo] <dir> \"tarea\" | --modelos | --lista"; exit 2;; esac
 if [ "${#pos[@]}" -ge 4 ]; then modelo="${pos[1]}"; dir="${pos[2]}"; tarea="${pos[3]}"; else modelo=""; dir="${pos[1]}"; tarea="${pos[2]}"; fi
-# cupo: no lanzar en un motor agotado (la tarea se quedaría a medias)
-"$ROOT/bin/cupos" --motor "$motor"; rc=$?
-if [ "$rc" = 2 ] && [ "$forzar" != 1 ]; then echo "✗ $motor sin cupo o casi (ver: cupos). Elegí otro motor o agregá --forzar." >&2; exit 4; fi
-[ "$rc" = 1 ] && echo "⚠ $motor con cupo justo (ver: cupos): mejor solo tareas cortas." >&2
 if [ "$aprobado" != 1 ]; then
   echo "SIN APROBACIÓN: antes de lanzar hay que proponerle al usuario motor y modelo (con el motivo) y esperar su OK." >&2
   echo "  Opciones: sub --opciones   |   Al tener el OK: agregá --aprobado --motivo \"por qué este motor/modelo\"" >&2; exit 3
 fi
+# cupo: no lanzar en un motor agotado (la tarea se quedaría a medias)
+"$ROOT/bin/cupos" --motor "$motor"; rc=$?
+if [ "$rc" = 2 ] && [ "$forzar" != 1 ]; then echo "✗ $motor sin cupo o casi (ver: cupos). Elegí otro motor o agregá --forzar." >&2; exit 4; fi
+[ "$rc" = 1 ] && echo "⚠ $motor con cupo justo (ver: cupos): mejor solo tareas cortas." >&2
 dir="${dir/#\~/$HOME}"; [ -d "$dir" ] || { echo "no existe el directorio: $dir"; exit 1; }
 dir="$(cd "$dir" && pwd -P)"   # ruta absoluta: kitty -d no resuelve relativas (los subs arrancaban en ~)
 [ -n "$tarea" ] || { echo "falta la tarea"; exit 2; }
