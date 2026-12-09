@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+# Daemon: toda ventana nueva abierta por un proceso que desciende de central o de un sub (kitty con class
+# claude-central o agente-*) se mueve, sin foco, al workspace de esa kitty. Así las apps de prueba
+# (Electron, navegadores...) no aparecen en el workspace donde está trabajando el usuario.
+import fcntl, json, os, socket, subprocess, sys
+root = os.environ.get("AGENTES_HOME") or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+os.makedirs(os.path.join(root, "estado"), exist_ok=True)
+lock = open(os.path.join(root, "estado", ".ventanas-a-su-ws.lock"), "w")
+try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError: sys.exit(0)
+sig = os.environ["HYPRLAND_INSTANCE_SIGNATURE"]
+run = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+def hc(*a): return subprocess.run(["hyprctl", *a], capture_output=True, text=True).stdout
+def ppid(p):
+    try:
+        with open(f"/proc/{p}/stat") as f: return int(f.read().rsplit(")", 1)[1].split()[1])
+    except Exception: return 0
+s = socket.socket(socket.AF_UNIX); s.connect(f"{run}/hypr/{sig}/.socket2.sock")
+buf = b""
+while True:
+    d = s.recv(65536)
+    if not d: break
+    buf += d
+    *lines, buf = buf.split(b"\n")
+    for l in lines:
+        if not l.startswith(b"openwindow>>"): continue
+        addr = "0x" + l[12:].decode(errors="replace").split(",")[0]
+        try: cl = json.loads(hc("clients", "-j"))
+        except Exception: continue
+        w = next((c for c in cl if c["address"] == addr), None)
+        if not w or w["class"].startswith("agente-") or w["class"] == "claude-central": continue
+        dueños = {c["pid"]: c for c in cl if c["class"].startswith("agente-") or c["class"] == "claude-central"}
+        p = ppid(w["pid"])
+        while p > 1 and p not in dueños: p = ppid(p)
+        if p in dueños and dueños[p]["workspace"]["id"] != w["workspace"]["id"]:
+            hc("dispatch", f"hl.dsp.window.move({{ workspace = \"{dueños[p]['workspace']['id']}\", follow = false, window = \"address:{addr}\" }})")

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# autocierre — vigila el log compartido y cierra la ventana de un subagente cuando reporta "FIN: ...".
+# Lo arranca `sub` en segundo plano si no está corriendo (una sola instancia, vía flock).
+# Solo cierra nombres registrados en estado/subs.json (subagentes), nunca sesiones normales.
+source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+BUS="$ESTADO/subs/bus.log"; REG="$ESTADO/subs.json"; touch "$BUS"
+exec 9>"$ESTADO/subs/.autocierre.lock"
+flock -n 9 || exit 0
+tail -n0 -F "$BUS" 2>/dev/null | while IFS= read -r linea; do
+  [[ "$linea" =~ ^[0-9:]+\ \[([^]]+)\]\ FIN: ]] || continue
+  n="${BASH_REMATCH[1]}"
+  jq -e --arg n "$n" 'has($n)' "$REG" >/dev/null 2>&1 || continue
+  # margen para que el agente termine de escribir su respuesta final
+  ( sleep 20; "$ROOT/cerrar" "$n" >/dev/null 2>&1 \
+      && printf '%s [autocierre] cerrado %s\n' "$(date +%H:%M:%S)" "$n" >> "$BUS" ) &
+done
