@@ -4,9 +4,12 @@
 #   sub --modelos            lista los modelos de agy
 #   sub --lista [nombre]     subagentes lanzados (abiertos/cerrados)
 #   Si <dir> es un repo git, el subagente nace en su propio worktree (~/worktrees/<repo>/<nombre>, rama agente/<nombre>); --sin-worktree lo desactiva.
-#   La tarea puede ser @archivo.txt. Opciones: --nombre X  --ws N  --aprobado --motivo "..." (OBLIGATORIO --aprobado: el usuario elige o aprueba el motor/modelo; `sub --opciones` lista lo disponible)
+#   La tarea puede ser @archivo.txt. Opciones: --nombre X  --ws N  --esfuerzo low|medium|high|xhigh|max (razonamiento de codex)  --forzar (lanzar aunque `cupos` diga que el motor está agotado)  --aprobado --motivo "..." (OBLIGATORIO --aprobado: el usuario elige o aprueba el motor/modelo; `sub --opciones` lista lo disponible)
+#   Config opcional en ~/agentes/sub.conf (ver sub.conf.example): comandos de prueba y prefijo de probar-web que se citan en el prompt.
 # Queda registrado en estado/subs.json; log de la terminal en estado/subs/<nombre>.log
 source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+SUB_CMDS_PRUEBA="/usr/bin/npm test"; PROBAR_WEB_PREFIJO="web"
+[ -f "$ROOT/sub.conf" ] && source "$ROOT/sub.conf"
 SUBS="$ESTADO/subs"; mkdir -p "$SUBS"; REG="$ESTADO/subs.json"; [ -s "$REG" ] || echo '{}' > "$REG"
 case "$1" in
   --opciones) echo "== Catálogo de central (central modelos) =="; central modelos; echo; echo "== Modelos de agy (agy) =="; agy --model x -p x 2>&1 | sed -n '/Available models/,$p' | tail -n +2; echo; echo "motores: agy | claude (opus|sonnet|haiku) | codex (gpt-6-luna)"; exit 0 ;;
@@ -27,16 +30,21 @@ case "$1" in
     done
     exit 0 ;;
 esac
-nombre=""; ws=""; pos=(); aprobado=0; motivo=""; sinwt=0
-while [ $# -gt 0 ]; do case "$1" in --nombre) nombre="$2"; shift 2;; --ws) ws="$2"; shift 2;; --aprobado) aprobado=1; shift;; --sin-worktree) sinwt=1; shift;; --motivo) motivo="$2"; shift 2;; *) pos+=("$1"); shift;; esac; done
+nombre=""; ws=""; pos=(); aprobado=0; motivo=""; sinwt=0; forzar=0; esfuerzo=""
+while [ $# -gt 0 ]; do case "$1" in --nombre) nombre="$2"; shift 2;; --ws) ws="$2"; shift 2;; --aprobado) aprobado=1; shift;; --sin-worktree) sinwt=1; shift;; --motivo) motivo="$2"; shift 2;; --forzar) forzar=1; shift;; --esfuerzo) esfuerzo="$2"; shift 2;; *) pos+=("$1"); shift;; esac; done
 motor="${pos[0]}"
 case "$motor" in agy|claude|codex) ;; *) echo "uso: sub <agy|claude|codex> [modelo] <dir> \"tarea\" | --modelos | --lista"; exit 2;; esac
 if [ "${#pos[@]}" -ge 4 ]; then modelo="${pos[1]}"; dir="${pos[2]}"; tarea="${pos[3]}"; else modelo=""; dir="${pos[1]}"; tarea="${pos[2]}"; fi
+# cupo: no lanzar en un motor agotado (la tarea se quedaría a medias)
+"$ROOT/bin/cupos" --motor "$motor"; rc=$?
+if [ "$rc" = 2 ] && [ "$forzar" != 1 ]; then echo "✗ $motor sin cupo o casi (ver: cupos). Elegí otro motor o agregá --forzar." >&2; exit 4; fi
+[ "$rc" = 1 ] && echo "⚠ $motor con cupo justo (ver: cupos): mejor solo tareas cortas." >&2
 if [ "$aprobado" != 1 ]; then
   echo "SIN APROBACIÓN: antes de lanzar hay que proponerle al usuario motor y modelo (con el motivo) y esperar su OK." >&2
   echo "  Opciones: sub --opciones   |   Al tener el OK: agregá --aprobado --motivo \"por qué este motor/modelo\"" >&2; exit 3
 fi
 dir="${dir/#\~/$HOME}"; [ -d "$dir" ] || { echo "no existe el directorio: $dir"; exit 1; }
+dir="$(cd "$dir" && pwd -P)"   # ruta absoluta: kitty -d no resuelve relativas (los subs arrancaban en ~)
 [ -n "$tarea" ] || { echo "falta la tarea"; exit 2; }
 [[ "$tarea" == @* ]] && tarea="$(cat "${tarea#@}")"
 ocup_args=()
@@ -51,10 +59,27 @@ fi
 pf="$SUBS/$nombre.prompt"; log="$SUBS/$nombre.log"
 # Aislamiento: si <dir> es un repo git, el subagente trabaja en su propio worktree (rama agente/<nombre>) y no pisa a los demás.
 if [ "$sinwt" != 1 ]; then dir="$(crear_worktree "$nombre" "$dir")"; fi
-printf '%s\n\n---\nCOORDINACIÓN: sos un subagente lanzado por central. Hay un log compartido que central lee en vivo. Usá el comando `reportar "mensaje corto"` (en el PATH) al empezar cada etapa, al terminar cada hito, cuando te bloquees o necesites una decisión del usuario, y al finalizar con un resumen de lo hecho. Para ver lo que reportan los demás: `sublog`.\n' "$tarea" > "$pf"
-[ -n "$ws" ] || ws="$(hyprctl activeworkspace -j | jq -r '.id')"
+# Preámbulo del prompt: coordinación (reportar/FIN), permisos, contexto, cupo y forma de los comandos.
+coord='COORDINACIÓN: sos un subagente lanzado por central. Hay un log compartido que central lee en vivo. Tu nombre es '"$nombre"'. Usá el comando `reportar --nombre '"$nombre"' "mensaje corto"` (en el PATH; pasá siempre --nombre) al empezar cada etapa, al terminar cada hito, cuando te bloquees o necesites una decisión del usuario, y al finalizar, como ÚLTIMO paso, `reportar --nombre '"$nombre"' "FIN: resumen de lo hecho"` (el prefijo FIN: cierra tu ventana sola a los 20 s, así que úsalo solo cuando hayas terminado del todo). Para ver lo que reportan los demás: `sublog`.'
+permisos='PERMISOS (cada aviso interrumpe al usuario): usá los comandos tal cual, sin envolverlos en env, timeout, zsh -lc ni tuberías: '"$SUB_CMDS_PRUEBA"'. Para comentar un PR, escribí el texto en .tmp/comentario.md (ignorado por git) y usá gh pr comment N --body-file .tmp/comentario.md; no borres ese archivo ni uses .texto-rev.md, aunque la tarea lo diga. Para probar la web en Firefox no levantes servidores ni Firefox ni uses curl: escribí .tmp/prueba.js (cuerpo de función async que devuelve un objeto y lanza si falla; solo ve el DOM) y ejecutá probar-web .tmp/prueba.js desde la raíz del worktree (lo sirve en /'"$PROBAR_WEB_PREFIJO"'/). Si necesitás algo fuera de esto, agrupalo en un solo pedido y explicá el motivo; nunca busques un rodeo. PYTHON/BASH: escribí el código en .tmp/algo.py (o .tmp/algo.sh) y ejecutalo con python3 -I .tmp/algo.py (o bash .tmp/algo.sh), que están permitidos; nunca uses python3 -c ni tuberías (| nl, | head).'
+contexto='CONTEXTO (ahorra tokens): antes de leer el repo entero o archivos grandes, mirá `~/agentes/contexto/INDEX.md`. Si hay un mapa del proyecto (`~/agentes/contexto/mapas/<proyecto>.md`) cuyo HEAD coincide con `git rev-parse HEAD`, partí de él y abrí solo los archivos que necesites. Si está desactualizado, usalo como guía pero verificá en el código.'
+cupo='CUPO: tu cupo de tokens o de contexto puede acabarse a mitad. Hacé commits de avance (WIP) en tu rama en cada hito y, si notás que te queda poco (avisos de límite, contexto muy lleno), parás en un punto estable, hacés commit + push, y reportás «CUPO: hecho X, falta Y» para que otro lo retome.'
+comandos='COMANDOS: no uses $(...), heredocs ni backticks dentro de comandos (piden permiso aunque el comando esté permitido), ni `git -C <dir>`, `npm --prefix <dir>` ni `cd <dir> &&` (ya estás en tu worktree: corré git y los demás comandos directamente), ni prefijos de entorno como PATH=... (usá rutas absolutas: /usr/bin/node, /usr/bin/npm). Preferí un comando por llamada en vez de cadenas largas con &&/;/||: si una sola pieza no está permitida, pide permiso por toda la cadena. Para textos largos en gh (comentarios, cuerpos de PR, commits) escribí el texto en un archivo .texto-algo.md en la raíz de tu worktree (no lo agregues a git; no hace falta borrarlo) y usá --body-file .texto-algo.md / git commit -F .texto-algo.md. ARCHIVOS TEMPORALES (videos de prueba, salidas): créalos en .tmp/ dentro de tu worktree y NO los borres (nada de rm: pide permiso siempre); el worktree entero se elimina al cerrar la tarea.'
+printf '%s\n\n---\n%s\n\n%s\n\n%s\n\n%s\n\n%s\n' "$tarea" "$coord" "$permisos" "$contexto" "$cupo" "$comandos" > "$pf"
+# workspace por defecto: el de la ventana de quien lanza (central), no el que el usuario tiene activo
+if [ -z "$ws" ]; then
+  clients="$(hyprctl clients -j 2>/dev/null)"; p=$$
+  while [ -z "$ws" ] && [ "${p:-1}" -gt 1 ]; do
+    ws="$(jq -r --argjson p "$p" '.[] | select(.pid == $p) | .workspace.id' <<<"$clients" | head -1)"
+    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+  done
+  [ -n "$ws" ] || ws="$(hyprctl activeworkspace -j | jq -r '.id')"
+fi
+setsid -f "$ROOT/bin/autocierre" >/dev/null 2>&1 < /dev/null   # una sola instancia (flock); cierra subs que reportan FIN:
+setsid -f "$ROOT/bin/ventanas-a-su-ws" >/dev/null 2>&1 < /dev/null   # una instancia: ventanas que abran los subs van a su workspace
+[ "$motor" = agy ] && "$ROOT/bin/permitir-git-c" "$dir"   # git -C <dir> de solo lectura
 did="$(central decisiones registrar --motor "$motor" --modelo "$modelo" --origen sub --dir "$dir" --nombre "$nombre" --motivo "$motivo" --prompt-file "$pf" 2>/dev/null)" || did=""
-cmd="env SUB_DECISION=$did kitty --class agente-$nombre --title $nombre -d '$dir' '$ROOT/bin/_sub' '$motor' '$modelo' '$pf' '$log'"
+cmd="env SUB_DECISION=$did kitty --class agente-$nombre --title $nombre -d '$dir' '$ROOT/bin/_sub' '$motor' '$modelo' '$pf' '$log' '$esfuerzo'"
 out="$(hyprctl dispatch "hl.dsp.exec_cmd([==[$cmd]==], { workspace = \"$ws silent\" })" 2>&1)"
 [ "$out" = ok ] || { echo "error al lanzar: $out" >&2; exit 1; }
 jq --arg n "$nombre" --arg m "$motor" --arg mo "$modelo" --arg d "$dir" '.[$n]={motor:$m,modelo:$mo,dir:$d,ts:(now|floor)}' "$REG" > "$REG.tmp" && mv "$REG.tmp" "$REG"
