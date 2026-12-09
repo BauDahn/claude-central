@@ -1,0 +1,4 @@
+Los roles producto, pitch, contenido, crecimiento, acabado-ui, ux, tendencias, encanto, rag, prompts,
+cambio-minimo, verificador, tests, estadistica, contextualizador (y la ampliación de seguridad) son
+adaptaciones resumidas y traducidas de https://github.com/msitarzewski/agency-agents (licencia MIT).
+Los originales completos están en ~/agentes/contexto/docs/agency/ (con su LICENSE), versión 8ae6164.

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# apuntes <dir-del-tema> [--teoria X.pdf] [--actividades Y.pdf] [--extra archivo]... [--salida explicacion.md] [--modelo "Gemini 4 Hydrogen (High)"] --aprobado [--motivo "..."]
+# Lanza (vía sub, en un kitty) un subagente agy que genera apuntes .md a partir de los PDF de teoría y actividades.
+# Detecta solos los PDF: el que contiene "activ" en el nombre = actividades; el otro = teoría.
+set -euo pipefail
+ROLES="${CENTRAL_ROLES:-$HOME/.central/roles}"
+modelo="Gemini 4 Hydrogen (High)"; salida="explicacion.md"; teoria=""; activ=""; aprobado=""; motivo="Rol apuntes: agy Hydrogen (elegido por el usuario para este rol)"; dir=""; extras=()
+while [ $# -gt 0 ]; do case "$1" in
+  --teoria) teoria="$2"; shift 2;; --actividades) activ="$2"; shift 2;; --salida) salida="$2"; shift 2;;
+  --modelo) modelo="$2"; shift 2;; --extra) extras+=("$2"); shift 2;; --aprobado) aprobado="--aprobado"; shift;; --motivo) motivo="$2"; shift 2;;
+  -h|--help) sed -n 2,4p "$0"; exit 0;; *) dir="$1"; shift;; esac; done
+[ -n "$dir" ] || { sed -n 2,4p "$0"; exit 2; }
+dir="$(realpath "$dir")"; cd "$dir"
+shopt -s nullglob nocaseglob
+# PDFs: los que parecen de ejercicios (activ/problema/ejercicio/practica) son actividades, el resto teoría.
+# Si hay varios de cada tipo, el primero es el principal y los demás se listan como adicionales.
+teoria_extra=(); activ_extra=()
+for f in *.pdf; do
+  [ "$f" = "$teoria" ] || [ "$f" = "$activ" ] && continue
+  if [[ "${f,,}" =~ activ|problema|ejercicio|practica|práctica ]]; then
+    if [ -z "$activ" ]; then activ="$f"; else activ_extra+=("$f"); fi
+  else
+    if [ -z "$teoria" ]; then teoria="$f"; else teoria_extra+=("$f"); fi
+  fi
+done
+[ -n "$teoria" ] || { echo "apuntes: no encuentro el PDF de teoría en $dir (usá --teoria)" >&2; exit 1; }
+# Material práctico extra: notebooks, código y textos del directorio (más los --extra explícitos)
+for f in *.ipynb *.py *.clp *.txt *.md; do [ "$f" != "$salida" ] && extras+=("$f"); done
+[ -n "$activ" ] || [ ${#extras[@]} -gt 0 ] || echo "apuntes: aviso: no hay PDF de actividades ni material práctico (se generará solo la teoría)" >&2
+tarea="$(mktemp --suffix=.txt)"
+{ cat "$ROLES/apuntes.md"; echo; echo "=================== GUÍA DE ESTILO ==================="; cat "$ROLES/apuntes-guia.md"; echo
+  echo "=================== TAREA ==================="
+  echo "Directorio del tema: $dir"
+  echo "PDF de teoría: $teoria"
+  echo "PDF de actividades: ${activ:-(no hay)}"
+  if [ ${#teoria_extra[@]} -gt 0 ]; then
+    echo "PDF de teoría ADICIONALES (otras versiones o partes del tema). Leelos enteros y cubrí todo lo que no esté en el principal, sin duplicar:"
+    printf '  - %s\n' "${teoria_extra[@]}"
+  fi
+  if [ ${#activ_extra[@]} -gt 0 ]; then
+    echo "PDF de actividades/problemas ADICIONALES. Resolvelos todos con el mismo nivel de detalle, cada uno en su propia subsección (sin duplicar ejercicios repetidos):"
+    printf '  - %s\n' "${activ_extra[@]}"
+  fi
+  if [ ${#extras[@]} -gt 0 ]; then
+    echo "Material práctico (notebooks/código/textos), LEELO ENTERO y cubrilo en una parte de PRÁCTICAS del mismo .md:"
+    printf '  - %s\n' "${extras[@]}"
+    echo "Para cada práctica: qué pide, qué concepto de la teoría aplica, cómo se resuelve paso a paso (explicando el código: reglas, hechos, plantillas, motor de inferencia) y qué salida da. Conectá cada práctica con la sección de teoría correspondiente."
+  fi
+  echo "Archivo de salida: $salida"; } > "$tarea"
+nombre="apuntes-$(basename "$dir" | tr -c 'A-Za-z0-9-' '-' | sed 's/-*$//')"
+exec sub agy "$modelo" "$dir" "@$tarea" --nombre "$nombre" --sin-worktree $aprobado --motivo "$motivo"

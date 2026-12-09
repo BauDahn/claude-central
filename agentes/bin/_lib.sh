@@ -30,3 +30,22 @@ registro_del() {   # registro_del <nombre>
   local f; f="$(registro_abiertos)"; [ -s "$f" ] || return 0
   jq --arg n "$1" 'del(.[$n])' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 }
+
+# crear_worktree <nombre> <dir> -> imprime la ruta del worktree propio del agente (rama agente/<nombre>).
+# Si <dir> no es un repo git, imprime <dir> sin cambios. Es idempotente: reutiliza el que ya exista.
+crear_worktree() {
+  local n="$1" d="$2" top repo wt
+  top="$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" || { echo "$d"; return 0; }
+  repo="$(basename "$top")"; wt="$HOME/worktrees/$repo/$n"
+  if [ ! -d "$wt" ]; then
+    mkdir -p "$HOME/worktrees/$repo"
+    git -C "$top" worktree prune
+    if git -C "$top" show-ref --verify --quiet "refs/heads/agente/$n"; then
+      git -C "$top" worktree add "$wt" "agente/$n" >&2 || { echo "$d"; return 0; }
+    else
+      git -C "$top" worktree add "$wt" -b "agente/$n" >&2 || { echo "$d"; return 0; }
+    fi
+  fi
+  # conserva la subcarpeta si <dir> no era la raíz del repo
+  echo "$wt${d#$top}"
+}
