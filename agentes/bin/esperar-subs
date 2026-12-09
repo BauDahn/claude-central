@@ -7,8 +7,15 @@ BUS="$ESTADO/subs/bus.log"
 modo=todos; [ "$1" = --cualquiera ] && { modo=cualquiera; shift; }
 [ $# -gt 0 ] || { echo "uso: esperar-subs [--cualquiera] nombre..." >&2; exit 2; }
 declare -A visto terminado; inicio=$(date +%s)
+# Línea del bus al arrancar: si se llama justo tras `sub`, antes de su «inicia», el último «inicia» es el de una
+# corrida anterior con el mismo nombre, y su FIN no debe contar.
+base=$(( $(wc -l < "$BUS" 2>/dev/null || echo 0) ))
 # Solo cuentan las líneas posteriores al último «[nombre] inicia» (los nombres se reutilizan entre sesiones).
-desde() { local n; n="$(grep -n "\[$1\] inicia" "$BUS" | tail -1 | cut -d: -f1)"; echo "${n:-1}"; }
+desde() { local n; n="$(grep -n "\[$1\] inicia" "$BUS" | tail -1 | cut -d: -f1)"; n="${n:-1}"
+  # Ese «inicia» solo vale si es de esta corrida: posterior a la línea de arranque, o anterior pero sin un FIN/CUPO
+  # ya escrito antes de arrancar (en ese caso es de otra corrida y esperamos a que aparezca el nuevo).
+  if [ "$n" -le "$base" ] && head -n "$base" "$BUS" | tail -n +"$n" | grep -qE "\[$1\] (FIN|CUPO):"; then n=$((base + 1)); fi
+  echo "$n"; }
 fin_de() { tail -n +"$(desde "$1")" "$BUS" | grep -E "\[$1\] (FIN|CUPO):"; }
 abierto() { hyprctl clients -j 2>/dev/null | jq -e --arg c "agente-$1" 'any(.[]; .class == $c)' >/dev/null; }
 while true; do
