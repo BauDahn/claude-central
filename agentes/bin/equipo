@@ -9,12 +9,19 @@ Estado compartido en GitHub (lo único que ven todas las máquinas):
   equipo init --maquina <nombre> --rol orquestador|miembro --repo <dueño/repo> --dir <ruta del proyecto>
   equipo publicar                      # sube el estado de esta máquina (lo corre el timer cada 10 min)
   equipo ver                           # estado de todas las máquinas + issues por máquina + PRs abiertos
-  equipo asignar <maquina> "título" [--cuerpo "..."]   # crea un issue para esa máquina
-  equipo mias                          # issues abiertos asignados a esta máquina
-  equipo avisar <maquina|todos> "mensaje"              # mensaje a otra máquina
-  equipo mensajes [--todos]            # mensajes nuevos para esta máquina (marca como leídos)
+  equipo asignar <maquina> "título" [--cuerpo "..."] [--repo R]   # crea un issue para esa máquina
+  equipo mias                          # issues abiertos asignados a esta máquina (en todos los REPOS)
+  equipo avisar <maquina|todos> "mensaje" [--repo R]   # mensaje a otra máquina
+  equipo mensajes [--todos]            # mensajes nuevos para esta máquina en todos los REPOS (marca como leídos)
 
-Config: ~/agentes/equipo.conf (KEY=VALUE). Requiere `gh` autenticado con acceso al repo.
+REGLA: lo de un repo se habla en los issues de ESE repo, nunca en los de otro (cada comentario le manda un
+mail a todos los que siguen el repo). Por eso avisar/asignar van al repo del que se habla:
+  --repo <dueño/repo | nombre>  explícito; si no, el repo git de la carpeta actual si es de GitHub; si no, REPO.
+En cada repo se usa (o se crea) su propio issue "Estado del equipo".
+
+Config: ~/agentes/equipo.conf (KEY=VALUE). REPO = repo principal del equipo (estado y `equipo ver`).
+REPOS = otros repos del equipo, separados por comas (p. ej. BauDahn/claude-central): `mensajes` y `mias`
+los revisan todos, y `avisar --repo` agrega solo el repo a REPOS. Requiere `gh` autenticado con acceso a los repos.
 """
 import argparse, json, os, re, socket, subprocess, sys, time
 from pathlib import Path
@@ -67,8 +74,9 @@ def api_lista(path):
 
 
 def issue_estado(repo, crear=True):
-    fijo = conf_opcional().get("ISSUE")
-    if fijo:
+    co = conf_opcional()
+    fijo = co.get("ISSUE")
+    if fijo and repo == co.get("REPO"):  # ISSUE fijo solo vale para el repo principal
         return int(fijo)
     lst = gh_json(["issue", "list", "--label", LABEL_ESTADO, "--state", "open", "--json", "number"], repo)
     if lst:
@@ -80,7 +88,7 @@ def issue_estado(repo, crear=True):
               "Cada máquina del equipo mantiene acá su estado (un comentario por máquina, lo actualiza `equipo publicar`). "
               "Los mensajes entre máquinas también van acá. No borrar."], check=True)
     n = int(url.rstrip("/").split("/")[-1])
-    if CONF.exists():
+    if CONF.exists() and repo == co.get("REPO"):
         CONF.write_text(CONF.read_text().rstrip("\n") + f"\nISSUE={n}\n")
     return n
 
@@ -91,6 +99,37 @@ def conf_opcional():
                                                     if "=" in l and not l.lstrip().startswith("#"))}
     except OSError:
         return {}
+
+
+def repos(c):
+    """Repo principal + REPOS, sin duplicados."""
+    extra = [r.strip() for r in c.get("REPOS", "").split(",") if r.strip()]
+    return list(dict.fromkeys([c["REPO"]] + extra))
+
+
+def repo_destino(c, pedido):
+    """Repo del que se habla: --repo explícito, o el repo git de la carpeta actual, o REPO."""
+    if pedido:
+        if "/" in pedido:
+            return pedido
+        for r in repos(c):
+            if r.split("/", 1)[1].lower() == pedido.lower():
+                return r
+        sys.exit(f"equipo: no conozco el repo '{pedido}'; pasalo como dueño/repo")
+    url = sh(["git", "remote", "get-url", "origin"])
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    return m.group(1) if m else c["REPO"]
+
+
+def sumar_repo(c, repo):
+    """Agrega repo a REPOS en equipo.conf, para que `mensajes` lo revise también."""
+    if repo in repos(c):
+        return
+    lineas = CONF.read_text().splitlines()
+    nuevo = ",".join([r for r in repos(c) if r != c["REPO"]] + [repo])
+    lineas = [l for l in lineas if not l.strip().startswith("REPOS=")] + [f"REPOS={nuevo}"]
+    CONF.write_text("\n".join(lineas) + "\n")
+    c["REPOS"] = nuevo
 
 
 def marca(maquina):
@@ -192,44 +231,55 @@ def cmd_ver(_):
 
 def cmd_asignar(a):
     c = conf()
-    sh(["gh", "label", "create", f"maquina:{a.maquina}", "-R", c["REPO"], "--color", "0e8a16", "--force"])
-    url = sh(["gh", "issue", "create", "-R", c["REPO"], "--title", a.titulo, "--label", f"maquina:{a.maquina}",
+    repo = repo_destino(c, a.repo); sumar_repo(c, repo)
+    sh(["gh", "label", "create", f"maquina:{a.maquina}", "-R", repo, "--color", "0e8a16", "--force"])
+    url = sh(["gh", "issue", "create", "-R", repo, "--title", a.titulo, "--label", f"maquina:{a.maquina}",
               "--body", (a.cuerpo or "") + f"\n\n_Asignado por {c['MAQUINA']} con `equipo asignar`._"], check=True)
     print(url)
 
 
 def cmd_mias(_):
     c = conf()
-    for i in gh_json(["issue", "list", "--state", "open", "--label", f"maquina:{c['MAQUINA']}", "--json", "number,title,url"], c["REPO"]):
-        print(f"#{i['number']} {i['title']}  {i['url']}")
+    for repo in repos(c):
+        for i in gh_json(["issue", "list", "--state", "open", "--label", f"maquina:{c['MAQUINA']}", "--json", "number,title,url"], repo):
+            print(f"{repo}#{i['number']} {i['title']}  {i['url']}")
 
 
 def cmd_avisar(a):
     c = conf()
-    n = issue_estado(c["REPO"])
-    api(f"repos/{c['REPO']}/issues/{n}/comments", "POST",
+    repo = repo_destino(c, a.repo); sumar_repo(c, repo)
+    n = issue_estado(repo)
+    api(f"repos/{repo}/issues/{n}/comments", "POST",
         body=f"<!-- equipo:msg:{a.para} -->\n**{c['MAQUINA']} → {a.para}:** {a.mensaje}")
-    print(f"equipo: mensaje enviado a {a.para}")
+    print(f"equipo: mensaje enviado a {a.para} en {repo}#{n}")
 
 
 def cmd_mensajes(a):
     c = conf()
-    n = issue_estado(c["REPO"], crear=False)
-    if not n:
-        print("equipo: no hay issue de estado todavía"); return
     visto = json.loads(VISTO.read_text()) if VISTO.exists() else {}
-    ultimo = visto.get(str(n), 0)
-    nuevos = []
-    for x in api_lista(f"repos/{c['REPO']}/issues/{n}/comments"):
-        m = re.match(r"<!-- equipo:msg:(\S+) -->", x["body"])
-        if m and m.group(1) in (c["MAQUINA"], "todos") and (a.todos or x["id"] > ultimo):
-            nuevos.append(x)
-    for x in nuevos:
-        print(re.sub(r"<!--.*?-->\n?", "", x["body"]).strip() + f"  ({x['created_at'][11:16]} UTC)")
-    if not nuevos:
+    hubo = False
+    for repo in repos(c):
+        n = issue_estado(repo, crear=False)
+        if not n:
+            continue
+        clave = f"{repo}#{n}"
+        # compatibilidad: antes la clave era solo el número del issue del repo principal
+        ultimo = visto.get(clave, visto.get(str(n), 0) if repo == c["REPO"] else 0)
+        nuevos = []
+        for x in api_lista(f"repos/{repo}/issues/{n}/comments"):
+            m = re.match(r"<!-- equipo:msg:(\S+) -->", x["body"])
+            if m and m.group(1) in (c["MAQUINA"], "todos") and (a.todos or x["id"] > ultimo):
+                nuevos.append(x)
+        if nuevos:
+            hubo = True
+            print(f"## {repo}")
+        for x in nuevos:
+            print(re.sub(r"<!--.*?-->\n?", "", x["body"]).strip() + f"  ({x['created_at'][11:16]} UTC)")
+        if nuevos and not a.todos:
+            visto[clave] = max(x["id"] for x in nuevos)
+    if not hubo:
         print("equipo: sin mensajes nuevos")
-    if nuevos and not a.todos:
-        visto[str(n)] = max(x["id"] for x in nuevos)
+    elif not a.todos:
         VISTO.parent.mkdir(parents=True, exist_ok=True)
         VISTO.write_text(json.dumps(visto))
 
@@ -241,9 +291,9 @@ def main():
     p.add_argument("--repo", required=True); p.add_argument("--dir", required=True); p.set_defaults(f=cmd_init)
     s.add_parser("publicar").set_defaults(f=cmd_publicar)
     s.add_parser("ver").set_defaults(f=cmd_ver)
-    p = s.add_parser("asignar"); p.add_argument("maquina"); p.add_argument("titulo"); p.add_argument("--cuerpo"); p.set_defaults(f=cmd_asignar)
+    p = s.add_parser("asignar"); p.add_argument("maquina"); p.add_argument("titulo"); p.add_argument("--cuerpo"); p.add_argument("--repo"); p.set_defaults(f=cmd_asignar)
     s.add_parser("mias").set_defaults(f=cmd_mias)
-    p = s.add_parser("avisar"); p.add_argument("para"); p.add_argument("mensaje"); p.set_defaults(f=cmd_avisar)
+    p = s.add_parser("avisar"); p.add_argument("para"); p.add_argument("mensaje"); p.add_argument("--repo"); p.set_defaults(f=cmd_avisar)
     p = s.add_parser("mensajes"); p.add_argument("--todos", action="store_true"); p.set_defaults(f=cmd_mensajes)
     a = ap.parse_args()
     a.f(a)
