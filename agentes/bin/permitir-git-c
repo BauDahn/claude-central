@@ -6,6 +6,14 @@ ROOT="${AGENTES_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}"
 PERMITIR_NPM_SCRIPTS="test"
 [ -f "$ROOT/sub.conf" ] && source "$ROOT/sub.conf"
 f="$HOME/.gemini/antigravity-cli/settings.json"; [ -f "$f" ] || exit 0
+# Limpieza: quita las reglas de carpetas que ya no existen (worktrees borrados), para que la lista no crezca sin fin.
+muertos="$(jq -r '.permissions.allow // [] | .[] | capture("^command\\((/usr/bin/)?(git -C|npm --prefix) (?<d>[^ ]+) ").d' "$f" 2>/dev/null | sort -u \
+  | while read -r d; do [ -d "$d" ] || echo "$d"; done | jq -Rsc 'split("\n") | map(select(. != ""))')"
+if [ -n "$muertos" ] && [ "$muertos" != "[]" ]; then
+  jq --argjson m "$muertos" '.permissions.allow |= map(select(
+      (capture("^command\\((/usr/bin/)?(git -C|npm --prefix) (?<d>[^ ]+) ").d // null) as $d | ($d == null or ($m | index($d) | not))))' \
+    "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+fi
 for d in "$@"; do
   d="$(readlink -f "$d")"
   jq --arg d "$d" --arg npm "$PERMITIR_NPM_SCRIPTS" '.permissions.allow = ((.permissions.allow // []) + ([
