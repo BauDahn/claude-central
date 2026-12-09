@@ -77,7 +77,7 @@ central proponer | aprobar | rechazar              # propuestas de lanzamiento c
 ```
 Desde un subagente: `reportar --nombre <sub> "mensaje"` escribe en el log compartido que lee el coordinador; si el mensaje empieza por `FIN:`, la ventana del sub se cierra sola a los 20 s.
 
-Cada sub nace en su propio worktree si el directorio es un repo git (`--sin-worktree` lo evita), con `--esfuerzo` para el razonamiento de Codex. El prompt lleva un preámbulo con reglas de coordinación, permisos y comandos; los comandos de prueba que cita y el prefijo de `probar-web` se ajustan en `~/agentes/sub.conf` (ver `agentes/sub.conf.example`).
+Cada sub nace en su propio worktree si el directorio es un repo git (`--sin-worktree` lo evita, o `SUB_SIN_WORKTREE=1` en `sub.conf` para todos), con `--esfuerzo` para el razonamiento de Codex. El prompt lleva un preámbulo con reglas de coordinación, permisos y comandos; los comandos de prueba que cita y el prefijo de `probar-web` se ajustan en `~/agentes/sub.conf` (ver `agentes/sub.conf.example`).
 
 ### Registro de decisiones (para entrenar un selector de modelo)
 Cada lanzamiento (`sub` o `central correr`) guarda prompt, motor, modelo, motivo, resultado y tokens. Vos le ponés el veredicto:
