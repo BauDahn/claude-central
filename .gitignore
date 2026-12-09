@@ -33,6 +33,7 @@ agentes/contexto/docs/*
 agentes/contexto/mapas/*
 agentes/contexto/prompts/*
 !agentes/contexto/*/.gitkeep
+!agentes/contexto/docs/agency/
 agentes/roles/dj.md
 agentes/roles/finanzas.md
 agentes/roles/investigador.md

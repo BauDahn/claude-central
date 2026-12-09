@@ -46,6 +46,7 @@ else
   mkdir -p "$HOME/agentes"
   cp -r "$HERE/agentes/roles" "$HERE/agentes/bin" "$HOME/agentes/"
   [ -d "$HOME/agentes/contexto" ] || cp -r "$HERE/agentes/contexto" "$HOME/agentes/"
+  mkdir -p "$HOME/agentes/contexto/docs" && cp -rn "$HERE/agentes/contexto/docs/agency" "$HOME/agentes/contexto/docs/"   # originales de los roles adaptados (agency-agents, MIT)
   install -m755 "$HERE/agentes/lanzar" "$HERE/agentes/cerrar" "$HERE/agentes/listar" "$HERE/agentes/restaurar" "$HERE/agentes/guardar-estado" "$HOME/agentes/"
   chmod +x "$HOME/agentes/bin/"*
 fi
