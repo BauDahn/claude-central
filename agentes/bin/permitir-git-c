@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# permitir-git-c <dir>... — añade a Gemini (agy) los git de solo lectura más add/commit (locales, recuperables) con «git -C <dir>»
+# y los scripts npm de PERMITIR_NPM_SCRIPTS (sub.conf) con «npm --prefix <dir>», porque Gemini a veces los escribe así
+# y no coinciden con los prefijos permitidos. Nada que suba (push sigue preguntando). Lo llama `sub` al lanzar un agy.
+ROOT="${AGENTES_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}"
+PERMITIR_NPM_SCRIPTS="test"
+[ -f "$ROOT/sub.conf" ] && source "$ROOT/sub.conf"
+f="$HOME/.gemini/antigravity-cli/settings.json"; [ -f "$f" ] || exit 0
+for d in "$@"; do
+  d="$(readlink -f "$d")"
+  jq --arg d "$d" --arg npm "$PERMITIR_NPM_SCRIPTS" '.permissions.allow = ((.permissions.allow // []) + ([
+      "status","log","diff","show","add","commit","rev-parse","branch","ls-files","grep","merge-base","cat-file","rev-list","blame"
+    ] | map("command(git -C " + $d + " " + . + ")"))
+    + ([$npm | splits(" +") | select(. != "")] as $s
+       | [("/usr/bin/npm","npm") as $b | $s[] | "command(" + $b + " --prefix " + $d + (if . == "test" then " test" else " run " + . end) + ")"])
+    | unique)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+done

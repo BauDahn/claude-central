@@ -1,0 +1,96 @@
+#!/usr/bin/python3 -I
+"""probar-web <prueba.js> [pagina.html]  (desde un worktree dentro de PROBAR_WEB_BASES)
+Sirve el worktree actual en http://127.0.0.1:<libre>/<PROBAR_WEB_PREFIJO>/, lo abre en Firefox headless con perfil temporal,
+ejecuta <prueba.js> en la página (cuerpo de función; puede usar `return` y promesas con `await`) e imprime el
+resultado en JSON. Sale 0 si va bien. Solo DOM: las variables let/const de los scripts de la página no son visibles.
+Sin internet (proxy muerto), sin archivos fuera del worktree y cierra todo al acabar.
+Configuración (variables de entorno o ~/agentes/sub.conf): PROBAR_WEB_PREFIJO (por defecto «web») y
+PROBAR_WEB_BASES (carpetas separadas por «:», por defecto ~/worktrees)."""
+import http.server, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+from urllib.parse import urlsplit, unquote
+
+def morir(m): sys.exit("probar-web: " + m)
+def conf():
+    raiz_ag = os.environ.get("AGENTES_HOME") or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    c = {"PROBAR_WEB_PREFIJO": "web", "PROBAR_WEB_BASES": "~/worktrees"}
+    try:
+        for l in open(os.path.join(raiz_ag, "sub.conf"), encoding="utf-8"):
+            m = re.fullmatch(r"""\s*(PROBAR_WEB_\w+)=(["']?)(.*?)\2\s*""", l.rstrip("\n"))
+            if m: c[m.group(1)] = m.group(3)
+    except OSError: pass
+    c.update({k: os.environ[k] for k in c if os.environ.get(k)})
+    return c
+CONF = conf()
+prefijo = "/" + CONF["PROBAR_WEB_PREFIJO"].strip("/") + "/"
+if not re.fullmatch(r"/[\w.-]+/", prefijo) or ".." in prefijo: morir("PROBAR_WEB_PREFIJO no válido")
+if len(sys.argv) not in (2, 3): morir("uso: probar-web <prueba.js> [pagina.html]")
+pagina = sys.argv[2] if len(sys.argv) == 3 else ""
+if not re.fullmatch(r"[\w./-]*", pagina) or ".." in pagina or pagina.startswith("/"): morir("página no válida")
+raiz = os.path.realpath(os.getcwd())
+bases = [os.path.realpath(os.path.expanduser(os.path.expandvars(b))) for b in CONF["PROBAR_WEB_BASES"].split(":") if b]
+if not any(raiz.startswith(b + os.sep) for b in bases): morir("hay que ejecutarlo dentro de " + " o ".join(bases))
+prueba = os.path.realpath(sys.argv[1])
+if not prueba.startswith(raiz + os.sep): morir("la prueba tiene que estar dentro del worktree")
+codigo = open(prueba, encoding="utf-8").read()
+
+class H(http.server.SimpleHTTPRequestHandler):
+    def translate_path(self, p):
+        r = unquote(urlsplit(p).path)
+        if not r.startswith(prefijo): return "/nonexistent/x"
+        f = os.path.realpath(os.path.join(raiz, r[len(prefijo):].lstrip("/")))
+        if f != raiz and not f.startswith(raiz + os.sep): return "/nonexistent/x"
+        if ".git" in f[len(raiz):].split(os.sep): return "/nonexistent/x"
+        return f + ("/" if r.endswith("/") and os.path.isdir(f) else "")
+    def list_directory(self, _): self.send_error(404)
+    def log_message(self, *_): pass
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); srv.daemon_threads = True
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{srv.server_address[1]}{prefijo}"
+with socket.socket() as s: s.bind(("127.0.0.1", 0)); puerto = s.getsockname()[1]
+tmp = tempfile.mkdtemp(prefix="probar-web-"); perfil = os.path.join(tmp, "perfil"); os.mkdir(perfil)
+with open(os.path.join(perfil, "user.js"), "w") as f:
+    for k, v in {"marionette.port": puerto, "network.proxy.type": 1, "network.proxy.http": "127.0.0.1",
+                 "network.proxy.http_port": 9, "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 9,
+                 "network.proxy.socks": "127.0.0.1", "network.proxy.socks_port": 9, "network.proxy.failover_direct": False,
+                 "network.proxy.no_proxies_on": "127.0.0.1", "app.update.enabled": False}.items():
+        f.write(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n")
+env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
+env.update(HOME=tmp, XDG_RUNTIME_DIR=tmp, MOZ_HEADLESS="1")
+firefox = shutil.which("firefox") or morir("no encuentro firefox en el PATH")
+ff = subprocess.Popen([firefox, "--headless", "--no-remote", "--marionette", "--profile", perfil, "about:blank"],
+                      env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+rc = 1
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+try:
+    fin = time.time() + 40; c = None
+    while c is None:
+        try: c = socket.create_connection(("127.0.0.1", puerto), 1)
+        except OSError:
+            if ff.poll() is not None or time.time() > fin: morir("Firefox no arrancó")
+            time.sleep(.2)
+    c.settimeout(600); r = c.makefile("rb")
+    def leer():
+        n = b""
+        while (b := r.read(1)) != b":": n += b
+        return json.loads(r.read(int(n)))
+    leer(); n = 0
+    def cmd(nombre, **p):
+        global n; n += 1
+        d = json.dumps([0, n, nombre, p]).encode(); c.sendall(str(len(d)).encode() + b":" + d)
+        _, i, e, v = leer()
+        if i != n or e: raise RuntimeError(e)
+        return v
+    cmd("WebDriver:NewSession"); cmd("WebDriver:SetTimeouts", script=580000); cmd("WebDriver:Navigate", url=url + pagina)
+    v = cmd("WebDriver:ExecuteAsyncScript", args=[], script=
+            "const fin = arguments[arguments.length-1]; (async () => {" + codigo +
+            "\n})().then(v => fin({ok:true, valor:v}), e => fin({ok:false, error:String(e && e.stack || e)}));")["value"]
+    print(json.dumps(v, ensure_ascii=False, indent=1)); rc = 0 if v["ok"] else 1
+except Exception as e: print("probar-web: error:", e, file=sys.stderr)
+finally:
+    try: os.killpg(ff.pid, signal.SIGTERM); ff.wait(10)
+    except Exception:
+        try: os.killpg(ff.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+    srv.shutdown(); shutil.rmtree(tmp, ignore_errors=True)
+sys.exit(rc)

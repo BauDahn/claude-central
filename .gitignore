@@ -14,6 +14,7 @@ target.txt
 spoken.json
 listen.history
 agentes.conf
+sub.conf
 estado.md
 pendientes.md
 .venv/
