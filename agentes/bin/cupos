@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# cupos [--json] [--motor codex|agy|claude] — cuánto cupo les queda a las otras IAs, para no lanzar tareas que se queden a medias.
+#   codex: % usado de su ventana y cuándo se reinicia (del último token_count de ~/.codex/sessions).
+#   agy:   la CLI no expone el cupo; se miran errores de cuota (429/RESOURCE_EXHAUSTED) en sus logs de las últimas 24 h.
+#   claude: consumo de hoy con `tokens --por dia` (sin % de plan disponible localmente).
+# Código de salida con --motor: 0 ok, 1 justo (aviso), 2 agotado.
+json=0; motor=""
+while [ $# -gt 0 ]; do case "$1" in --json) json=1;; --motor) motor="$2"; shift;; esac; shift; done
+
+codex_info() {
+  local f; f="$(find ~/.codex/sessions -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)"
+  [ -n "$f" ] || { echo '{}'; return; }
+  grep '"token_count"' "$f" | grep '"rate_limits"' | tail -1 | jq -c '.payload.rate_limits | {usado: .primary.used_percent, ventana_dias: ((.primary.window_minutes // 0)/1440|floor), reinicio: .primary.resets_at, plan: .plan_type, creditos: ((.credits.balance // "0")|tonumber? // 0), agotado: (.rate_limit_reached_type != null)}' 2>/dev/null || echo '{}'
+}
+agy_info() {
+  local n; n="$(find ~/.gemini/antigravity-cli/log -name '*.log' -mmin -1440 -print0 2>/dev/null | xargs -0 -r grep -h -i -c -E 'RESOURCE_EXHAUSTED|quota exceeded|quota reached|rate.?limit(ed| exceeded)|(status|code|HTTP)[ :=]*429' 2>/dev/null | awk '{s+=$1} END{print s+0}')"
+  local h; h="$(find ~/.gemini/antigravity-cli/log -name '*.log' -mmin -60 -print0 2>/dev/null | xargs -0 -r grep -h -i -c -E 'RESOURCE_EXHAUSTED|quota exceeded|quota reached|(status|code|HTTP)[ :=]*429' 2>/dev/null | awk '{s+=$1} END{print s+0}')"
+  echo "{\"errores_cuota_24h\": $n, \"errores_cuota_1h\": $h}"
+}
+
+c="$(codex_info)"; a="$(agy_info)"
+# Sesión recién abierta sin rate_limits todavía: jq no imprime nada y el `|| echo {}` no salta.
+[ -n "$c" ] || c='{}'; [ -n "$a" ] || a='{}'
+# con créditos de pago (p. ej. los 2500 de un evento) el límite de la ventana no corta: se gastan créditos
+estado_codex() { jq -r '(.creditos // 0) as $cr | if $cr > 0 then (if $cr < 100 then 1 else 0 end) elif .agotado then 2 elif (.usado // 0) >= 90 then 2 elif (.usado // 0) >= 75 then 1 else 0 end' <<<"$c"; }
+estado_agy() { jq -r 'if .errores_cuota_1h > 0 then 1 elif .errores_cuota_24h > 0 then 1 else 0 end' <<<"$a"; }  # el cupo de agy es POR MODELO (Claude-en-agy y Gemini van aparte): solo avisa
+
+if [ -n "$motor" ]; then
+  case "$motor" in codex) exit "$(estado_codex)";; agy) exit "$(estado_agy)";; *) exit 0;; esac
+fi
+if [ "$json" = 1 ]; then jq -n --argjson c "$c" --argjson a "$a" '{codex:$c, agy:$a}'; exit 0; fi
+
+echo "== Codex =="
+jq -r 'if .usado == null then "  sin datos (aún no se ha usado)" else "  usado \(.usado)% de su ventana de \(.ventana_dias) días (plan \(.plan)); se reinicia \(.reinicio | strflocaltime("%d/%m %H:%M")); créditos: \(.creditos|floor)" end' <<<"$c"
+case "$(estado_codex)" in 1) echo "  ⚠ justo: solo tareas cortas";; 2) echo "  ✗ agotado o casi: no lanzar";; esac
+echo "== Gemini (agy) =="
+jq -r '"  la CLI no muestra el cupo; errores de cuota en 24 h: \(.errores_cuota_24h)"' <<<"$a"
+echo "== Claude =="
+hoy="$(tokens --por dia --desde "$(date +%F)" 2>/dev/null | grep -E "^$(date +%F)")"
+echo "  ${hoy:-sin consumo registrado hoy} (sin % de plan: el límite real lo da Claude Code con /status)"

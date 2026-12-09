@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# permitir-git-c <dir>... — añade a Gemini (agy) los git de solo lectura más add/commit (locales, recuperables) con «git -C <dir>»
+# y los scripts npm de PERMITIR_NPM_SCRIPTS (sub.conf) con «npm --prefix <dir>», porque Gemini a veces los escribe así
+# y no coinciden con los prefijos permitidos. Nada que suba (push sigue preguntando). Lo llama `sub` al lanzar un agy.
+ROOT="${AGENTES_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}"
+PERMITIR_NPM_SCRIPTS="test"
+[ -f "$ROOT/sub.conf" ] && source "$ROOT/sub.conf"
+f="$HOME/.gemini/antigravity-cli/settings.json"; [ -f "$f" ] || exit 0
+# Limpieza: quita las reglas de carpetas que ya no existen (worktrees borrados), para que la lista no crezca sin fin.
+muertos="$(jq -r '.permissions.allow // [] | .[] | capture("^command\\((/usr/bin/)?(git -C|npm --prefix) (?<d>[^ ]+) ").d' "$f" 2>/dev/null | sort -u \
+  | while read -r d; do [ -d "$d" ] || echo "$d"; done | jq -Rsc 'split("\n") | map(select(. != ""))')"
+if [ -n "$muertos" ] && [ "$muertos" != "[]" ]; then
+  jq --argjson m "$muertos" '.permissions.allow |= map(select(
+      (capture("^command\\((/usr/bin/)?(git -C|npm --prefix) (?<d>[^ ]+) ").d // null) as $d | ($d == null or ($m | index($d) | not))))' \
+    "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+fi
+for d in "$@"; do
+  d="$(readlink -f "$d")"
+  jq --arg d "$d" --arg npm "$PERMITIR_NPM_SCRIPTS" '.permissions.allow = ((.permissions.allow // []) + ([
+      "status","log","diff","show","add","commit","rev-parse","branch","ls-files","grep","merge-base","cat-file","rev-list","blame"
+    ] | map("command(git -C " + $d + " " + . + ")"))
+    + ([$npm | splits(" +") | select(. != "")] as $s
+       | [("/usr/bin/npm","npm") as $b | $s[] | "command(" + $b + " --prefix " + $d + (if . == "test" then " test" else " run " + . end) + ")"])
+    | unique)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+done

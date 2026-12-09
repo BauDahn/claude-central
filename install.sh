@@ -51,13 +51,14 @@ else
   chmod +x "$HOME/agentes/bin/"*
 fi
 mkdir -p "$HOME/agentes/estado" "$HOME/agentes/tareas" "$HOME/agentes/locks"
-for t in tareas bloqueo tokens compactar contexto-check equipo bitacora sub sublog reportar; do ln -sf "$HOME/agentes/bin/$t" "$BIN/$t"; done
+for t in tareas bloqueo tokens compactar contexto-check equipo bitacora sub sublog reportar cupos esperar-subs probar-web; do ln -sf "$HOME/agentes/bin/$t" "$BIN/$t"; done
 mkdir -p "$HOME/.config/systemd/user"
 cp "$HERE"/config/systemd/guardar-estado.* "$HOME/.config/systemd/user/"
 if command -v systemctl >/dev/null; then
   systemctl --user daemon-reload && systemctl --user enable --now guardar-estado.timer >/dev/null 2>&1 || echo "  Aviso: no pude activar el timer de guardar-estado"
 fi
 [ -f "$HOME/agentes/agentes.conf" ] || cp "$HERE/agentes/agentes.conf.example" "$HOME/agentes/agentes.conf"
+[ -f "$HOME/agentes/sub.conf" ] || cp "$HERE/agentes/sub.conf.example" "$HOME/agentes/sub.conf"
 chmod +x "$HOME/agentes/bin/_run"
 
 echo "→ Claude coordinador en ~/central"

@@ -1,0 +1,17 @@
+# Configuración de `sub` y sus ayudantes (probar-web, permitir-git-c). Copiala a ~/agentes/sub.conf y ajustala.
+# Es bash (sub y permitir-git-c la cargan con `source`); probar-web la lee como líneas CLAVE="valor" ($HOME y ~ se expanden).
+
+# Comandos de prueba que el subagente puede usar tal cual (se citan en el bloque PERMISOS de su prompt).
+# Ej.: "/usr/bin/npm test, /usr/bin/npm run smoke:app (ya usa una carpeta de datos temporal)"
+SUB_CMDS_PRUEBA="/usr/bin/npm test"
+
+# Scripts npm que permitir-git-c le permite a agy con «npm --prefix <dir> ...» (separados por espacios).
+# "test" se permite como «npm --prefix <dir> test»; el resto como «npm --prefix <dir> run <script>».
+PERMITIR_NPM_SCRIPTS="test"
+
+# probar-web: ruta bajo la que sirve el worktree (http://127.0.0.1:<puerto>/<prefijo>/).
+PROBAR_WEB_PREFIJO="web"
+
+# probar-web: carpetas (separadas por :) dentro de las cuales se permite ejecutarlo.
+# Los worktrees de los subagentes nacen en ~/worktrees (ver crear_worktree en bin/_lib.sh).
+PROBAR_WEB_BASES="$HOME/worktrees"

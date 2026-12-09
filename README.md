@@ -14,6 +14,7 @@ Un **Claude coordinador por voz** para Linux + Hyprland. Hablás con un Claude p
 | `agentes/` | Lanzador de subagentes (`lanzar`, `cerrar`, `listar`) en ventanas kitty, cada uno con un rol (`agentes/roles/*.md`): orquestador, frontend, backend, seguridad, ideas, revisor, optimizador y compactador; con modelo por rol y, si querés, un `git worktree` por agente. |
 | `agentes/bin/` | Herramientas compartidas: `tareas` (tablero atómico), `bloqueo` (hook anti-pisadas), `tokens` (consumo por agente), `contexto-check` (caché viejo), `compactar` (conversaciones largas → documento), `bitacora` (alias de `central bitacora`). Además `restaurar` y `guardar-estado` para sobrevivir a un apagado. |
 | `agentes/bin/sub`, `sublog`, `reportar` | Lanzan **subagentes de cualquier IA** (agy, Claude, Codex) en una terminal visible, con un **log compartido en vivo** que lee el coordinador. |
+| `agentes/bin/cupos`, `esperar-subs`, `probar-web` | Cupo que le queda a cada IA antes de lanzar, espera a que terminen los subagentes y prueba de una web en Firefox headless (solo DOM, sin red). `sub` arranca además `autocierre` (cierra la ventana del sub que reporta `FIN:`), `ventanas-a-su-ws` (las ventanas que abre un sub van a su workspace) y, para agy, `permitir-git-c`. |
 | `src/central/` | El comando **`central`** (paquete Python): registro único de eventos, ejecutor multi-IA, permisos por rol, registro de decisiones y el visor del grafo/logs/uso. Tests en `tests/central/`. |
 | `central/` | El `CLAUDE.md` del Claude coordinador y `hoy`, un script que muestra tu agenda de Google Calendar. |
 | `bin/` | `central-abrir` (abre/enfoca la ventana del coordinador; lo llama `central` sin argumentos) y `escucha` (controla el dictado). |
@@ -65,6 +66,8 @@ sub agy "Gemini 4 Hydrogen (High)" ~/proyecto "tarea" --aprobado --motivo "por q
 sub claude opus  ~/proyecto @tarea.txt --nombre revisor --aprobado --motivo "..."
 sub codex gpt-6-luna ~/proyecto "tarea" --aprobado --motivo "..."
 sub --lista                                      # subagentes lanzados y si siguen abiertos
+cupos                                            # cupo de codex/agy/claude (sub no lanza en un motor agotado salvo --forzar)
+esperar-subs [--cualquiera] alfa beta            # espera a que reporten FIN:/CUPO: o cierren su ventana
 
 # sin pantalla, devuelve solo el resumen (LISTO / BLOQUEADO / NECESITA):
 central correr backend --backend codex --modelo gpt-6-luna -C ~/proyecto -p proyecto -t 3 "tarea" --aprobado --motivo "..."
@@ -72,7 +75,9 @@ central seguir <hilo> "corregí X"                # sigue un hilo de Codex (reus
 central roles | central modelos                  # roles y catálogo de modelos con su costo
 central proponer | aprobar | rechazar              # propuestas de lanzamiento con aprobación; central permisos ver|dar|quitar
 ```
-Desde un subagente: `reportar "mensaje"` escribe en el log compartido que lee el coordinador.
+Desde un subagente: `reportar --nombre <sub> "mensaje"` escribe en el log compartido que lee el coordinador; si el mensaje empieza por `FIN:`, la ventana del sub se cierra sola a los 20 s.
+
+Cada sub nace en su propio worktree si el directorio es un repo git (`--sin-worktree` lo evita), con `--esfuerzo` para el razonamiento de Codex. El prompt lleva un preámbulo con reglas de coordinación, permisos y comandos; los comandos de prueba que cita y el prefijo de `probar-web` se ajustan en `~/agentes/sub.conf` (ver `agentes/sub.conf.example`).
 
 ### Registro de decisiones (para entrenar un selector de modelo)
 Cada lanzamiento (`sub` o `central correr`) guarda prompt, motor, modelo, motivo, resultado y tokens. Vos le ponés el veredicto:

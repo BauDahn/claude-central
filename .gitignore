@@ -14,10 +14,14 @@ target.txt
 spoken.json
 listen.history
 agentes.conf
+sub.conf
 estado.md
 pendientes.md
 .venv/
 uv.lock
+# Temporales de los subagentes (el preámbulo de sub les pide usarlos y no añadirlos a git)
+.tmp/
+.texto-*.md
 
 # Estado y datos personales que viven en agentes/ (el repo solo lleva el código y los roles genéricos)
 agentes/estado/

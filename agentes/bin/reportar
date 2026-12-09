@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# reportar "mensaje" — escribe en el log compartido de subagentes (estado/subs/bus.log). Lo leen central y los demás.
-# Usa $SUB_NOMBRE (lo pone `sub`); fuera de un subagente, el nombre es "manual".
+# reportar [--nombre X] "mensaje" — escribe en el log compartido de subagentes (estado/subs/bus.log). Lo leen central y los demás.
+# Nombre: --nombre (lo indica `sub` en el prompt; necesario porque el daemon de Codex reutiliza el entorno de otra sesión),
+# si no $SUB_NOMBRE (lo pone `sub`); fuera de un subagente, "manual".
+n="${SUB_NOMBRE:-${CENTRAL_AGENTE:-manual}}"
+if [ "$1" = --nombre ] && [ -n "$2" ]; then n="$2"; shift 2; fi
 BUS="${AGENTES_HOME:-$HOME/agentes}/estado/subs/bus.log"; mkdir -p "$(dirname "$BUS")"
-printf '%s [%s] %s\n' "$(date +%H:%M:%S)" "${SUB_NOMBRE:-${CENTRAL_AGENTE:-manual}}" "$*" >> "$BUS"
+printf '%s [%s] %s\n' "$(date +%H:%M:%S)" "$n" "$*" >> "$BUS"
