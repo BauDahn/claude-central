@@ -5,8 +5,8 @@
 # Las líneas que empiezan con # se ignoran. Copiá este archivo a ~/agentes/agentes.conf y ajustá los directorios.
 # El workspace NO se define acá: `lanzar <nombre> [workspace]` (por defecto, el activo).
 orquestador|~|roles/orquestador.md|model=opus
-frontend|~|roles/frontend.md|model=sonnet,worktree=0 (opt-out; por defecto hay worktree)
-backend|~|roles/backend.md|model=sonnet,worktree=0 (opt-out; por defecto hay worktree)
+frontend|~|roles/frontend.md|model=sonnet
+backend|~|roles/backend.md|model=sonnet
 seguridad|~|roles/seguridad.md|model=opus
 ideas|~|roles/ideas.md|model=haiku
 revisor|~|roles/revisor.md|model=sonnet
